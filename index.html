@@ -32,10 +32,18 @@
     <h1>Shadow Butterfly</h1>
     <div>Point the webcam at the projection surface, then press Start (the window goes fullscreen; drag it to the projector first).</div>
     <div style="margin-top:10px">
-      Keys: <code>C</code> calibrate camera to projector, <code>F</code> mark the photo frame and the perch point,
-      <code>D</code> debug panel and colour tuning, <code>Space</code> spawn a butterfly without paper,
-      <code>H</code> fake hand on the mouse, <code>R</code> reset, <code>M</code> mirror (before calibration),
-      <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
+      Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> mark the photo frame and the perch point,
+      <code>M</code> mirror (before calibration), <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
+    </div>
+    <div style="margin-top:8px">
+      Tuning (nothing is shown on the projection; settings are saved):
+      <code>Arrows</code> shadow offset (<code>Shift</code> = bigger steps), <code>[ ]</code> shadow darkness, <code>- =</code> shadow blur,
+      <code>, .</code> background light, <code>9 0</code> butterfly size,
+      <code>1 2</code> hue min, <code>3 4</code> hue max, <code>5 6</code> saturation min, <code>7 8</code> brightness min,
+      hold <code>V</code> to see what the camera detects as yellow.
+    </div>
+    <div style="margin-top:8px">
+      Testing: <code>Space</code> spawn a butterfly, <code>H</code> fake hand on the mouse, <code>R</code> reset, <code>D</code> debug panel (shows on the projection).
     </div>
     <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
@@ -484,9 +492,41 @@ canvas.addEventListener('mouseup', () => {
   }
   drag = null;
 });
+// Hotkeys that tune settings without showing any UI on the projection
+const ADJUST = {
+  'arrowleft':  ['shadowDX', -2, -10], 'arrowright': ['shadowDX', 2, 10],
+  'arrowup':    ['shadowDY', -2, -10], 'arrowdown':  ['shadowDY', 2, 10],
+  '[': ['shadowAlpha', -0.05], ']': ['shadowAlpha', 0.05],
+  '-': ['softness', -0.5], '=': ['softness', 0.5],
+  ',': ['bg', -10], '.': ['bg', 10],
+  '9': ['butterflyScale', -0.05], '0': ['butterflyScale', 0.05],
+  '1': ['hueMin', -2], '2': ['hueMin', 2], '3': ['hueMax', -2], '4': ['hueMax', 2],
+  '5': ['satMin', -0.03], '6': ['satMin', 0.03], '7': ['valMin', -0.03], '8': ['valMin', 0.03]
+};
+function adjust(key, step) {
+  const s = SLIDERS.find(x => x[0] === key);
+  cfg[key] = Math.min(s[3], Math.max(s[2], Math.round((cfg[key] + step) * 1000) / 1000));
+  save('sb_cfg', cfg);
+  buildSliders();
+  console.log(`${key} = ${cfg[key]}`);
+}
+async function nextCamera() {
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  if (cams.length < 2) return;
+  const cur = stream?.getVideoTracks()[0].getSettings().deviceId;
+  const next = cams[(cams.findIndex(c => c.deviceId === cur) + 1) % cams.length];
+  cfg.cameraId = next.deviceId; save('sb_cfg', cfg);
+  try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
+}
+let showMask = false;
+window.addEventListener('keyup', e => { if (e.key.toLowerCase() === 'v') showMask = false; });
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') { if (k !== 'escape') return; }
+  const a = ADJUST[k];
+  if (a && mode === 'run') { e.preventDefault(); adjust(a[0], e.shiftKey && a[2] !== undefined ? a[2] : a[1]); return; }
+  if (k === 'v') { showMask = true; return; }
+  if (k === 'k') { nextCamera(); return; }
   if (k === 'escape') setSetupMode('run');
   else if (k === 'c') setSetupMode(mode === 'calib' ? 'run' : 'calib');
   else if (k === 'f') setSetupMode(mode === 'frame' ? 'run' : 'frame');
@@ -570,7 +610,7 @@ function frame(now) {
   ctx.restore();
 
   if (mode === 'calib') drawCalibration();
-  if (mode === 'frame' || debug) drawOverlay(mode === 'frame');
+  if (mode === 'frame' || debug || showMask) drawOverlay(mode === 'frame' || showMask);
   if (debug) updateStatus();
   requestAnimationFrame(frame);
 }
@@ -592,10 +632,10 @@ function drawCalibration() {
   });
 }
 function drawOverlay(showFrameSetup) {
-  // yellow cells the camera sees (blue = ignored because it is inside the photo frame)
+  // yellow cells the camera sees, drawn magenta so the camera can't mistake them for paper (blue = inside the photo frame, ignored)
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
-    ctx.fillStyle = exclude[i] ? 'rgba(60,140,255,.55)' : 'rgba(255,190,0,.7)';
+    ctx.fillStyle = exclude[i] ? 'rgba(60,140,255,.55)' : 'rgba(230,0,200,.7)';
     ctx.fillRect((i % GW) * cellW, ((i / GW) | 0) * cellH, cellW, cellH);
   }
   if (blob) {

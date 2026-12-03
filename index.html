@@ -2,13 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shadow Butterfly</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
   #stage { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: none; }
   body.setup #stage, body.debug #stage { cursor: crosshair; }
-  #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #151515; color: #eee; z-index: 10; }
-  #start .card { max-width: 600px; line-height: 1.55; font-size: 15px; }
+  #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #151515; color: #eee; z-index: 10; overflow: auto; }
+  #start .card { max-width: 640px; line-height: 1.55; font-size: 15px; padding: 24px; }
   #start h1 { font-weight: 600; margin: 0 0 8px; }
   #start code { background: #333; padding: 1px 5px; border-radius: 4px; }
   #start button { font-size: 18px; padding: 10px 24px; margin-top: 14px; cursor: pointer; }
@@ -30,20 +31,21 @@
 <div id="start">
   <div class="card">
     <h1>Shadow Butterfly</h1>
-    <div>Point the webcam at the projection surface, then press Start (the window goes fullscreen; drag it to the projector first).</div>
+    <div>The camera watches the real shadows on the wall. A floating shadow held still for a few seconds becomes a living shadow butterfly;
+      a shadow that reaches in from the edge (your hand and arm) calls it back.</div>
+    <div style="margin-top:10px">Drag this window to the projector, keep the wall empty for two seconds after pressing Start (the program memorises the empty wall).</div>
     <div style="margin-top:10px">
       Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> mark the photo frame and the perch point,
-      <code>M</code> mirror (before calibration), <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
+      <code>B</code> memorise the empty wall again, <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
     </div>
     <div style="margin-top:8px">
       Tuning (nothing is shown on the projection; settings are saved):
-      <code>Arrows</code> shadow offset (<code>Shift</code> = bigger steps), <code>[ ]</code> shadow darkness, <code>- =</code> shadow blur,
-      <code>, .</code> background light, <code>9 0</code> butterfly size,
-      <code>1 2</code> hue min, <code>3 4</code> hue max, <code>5 6</code> saturation min, <code>7 8</code> brightness min,
-      hold <code>V</code> to see what the camera detects as yellow.
+      <code>1 2</code> shadow sensitivity (less / more), <code>3 4</code> smallest butterfly shadow,
+      <code>[ ]</code> butterfly darkness, <code>- =</code> butterfly blur, <code>, .</code> background light, <code>9 0</code> butterfly size,
+      hold <code>V</code> to see the detected shadows (magenta = butterfly, cyan = hand).
     </div>
     <div style="margin-top:8px">
-      Testing: <code>Space</code> spawn a butterfly, <code>H</code> fake hand on the mouse, <code>R</code> reset, <code>D</code> debug panel (shows on the projection).
+      Testing: <code>Space</code> spawn a butterfly, <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
     </div>
     <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
@@ -56,6 +58,7 @@
   <select id="camSel"></select>
   <div id="sliders"></div>
   <button id="btnReset">Reset butterfly</button>
+  <button id="btnWall">Memorise wall</button>
   <button id="btnClearCal">Clear calibration</button>
   <button id="btnDefaults">Default settings</button>
   <div id="status"></div>
@@ -67,23 +70,21 @@
 // Settings (saved in this browser)
 // ---------------------------------------------------------------------------
 const DEFAULTS = {
-  hueMin: 38, hueMax: 68, satMin: 0.45, valMin: 0.35,   // yellow paper colour range (HSV)
-  minBlob: 30,             // smallest yellow blob (grid cells) that counts as the butterfly
-  holdSeconds: 5,          // step 1: how long the paper must be seen
-  shadowDX: 26, shadowDY: 20,   // cast-shadow offset (direction of the "light")
-  shadowAlpha: 0.7, softness: 3, bg: 235,
+  darkRatio: 0.6,          // a spot counts as shadow when darker than this fraction of the empty wall
+  minBlob: 25,             // smallest floating shadow (grid cells) that counts as the butterfly
+  minHand: 40,             // smallest shadow from the edge that counts as a hand
+  holdSeconds: 5,          // step 1: how long the butterfly shadow must be seen
+  shadowAlpha: 0.6, softness: 3, bg: 235,
   butterflyScale: 1.0, flySpeed: 380,
   frameStaySeconds: 3,     // minimum time at the frame before a hand can call it back
-  handLostSeconds: 0.8,    // step 7: hand must be gone this long before fading starts
+  handLostSeconds: 0.8,    // step 7: hand shadow must be gone this long before fading starts
   fadeSeconds: 3.5, cooldownSeconds: 4,
   mirror: true, cameraId: ''
 };
 const SLIDERS = [
-  ['hueMin', 'Hue min', 0, 120, 1], ['hueMax', 'Hue max', 0, 120, 1],
-  ['satMin', 'Saturation min', 0, 1, 0.01], ['valMin', 'Brightness min', 0, 1, 0.01],
-  ['minBlob', 'Min blob size', 5, 300, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
-  ['shadowDX', 'Shadow offset X', -80, 80, 1], ['shadowDY', 'Shadow offset Y', -80, 80, 1],
-  ['shadowAlpha', 'Shadow darkness', 0.1, 1, 0.01], ['softness', 'Shadow blur', 0, 12, 0.5],
+  ['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Min butterfly shadow', 5, 400, 1],
+  ['minHand', 'Min hand shadow', 10, 600, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
+  ['shadowAlpha', 'Butterfly darkness', 0.1, 1, 0.01], ['softness', 'Butterfly blur', 0, 12, 0.5],
   ['bg', 'Background light', 0, 255, 1], ['butterflyScale', 'Butterfly scale', 0.3, 2.5, 0.05],
   ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
   ['handLostSeconds', 'Hand lost delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5],
@@ -91,7 +92,7 @@ const SLIDERS = [
 ];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
-let cfg = Object.assign({}, DEFAULTS, load('sb_cfg', {}));
+let cfg = Object.assign({}, DEFAULTS, load('sb2_cfg', {}));
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 let frameRect = load('sb_frame', null); // {x,y,w,h} normalised screen coords
 let perch = load('sb_perch', null);     // {x,y} normalised screen coords
@@ -122,31 +123,26 @@ function homography(src, dst) {
 }
 function applyH(h, x, y) { const w = h[6] * x + h[7] * y + h[8]; return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w]; }
 const SCREEN_CORNERS = [[0, 0], [1, 0], [1, 1], [0, 1]];
-let s2c, c2s;
+let s2c;
 function updateMapping() {
-  let ok = false;
-  if (calib) {
-    s2c = homography(SCREEN_CORNERS, calib.cam);
-    c2s = homography(calib.cam, SCREEN_CORNERS);
-    ok = !!(s2c && c2s);
-  }
-  if (!ok) {
-    s2c = c2s = cfg.mirror ? [-1, 0, 1, 0, 1, 0, 0, 0, 1] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
-  }
+  s2c = calib ? homography(SCREEN_CORNERS, calib.cam) : null;
+  if (!s2c) s2c = cfg.mirror ? [-1, 0, 1, 0, 1, 0, 0, 0, 1] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
   rebuildSampling();
+  memoriseWall(600);
 }
 
 // ---------------------------------------------------------------------------
-// Canvas, camera and colour grid
+// Canvas, camera and the shadow grid (everything is measured in projector space)
 // ---------------------------------------------------------------------------
 const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
 const video = document.getElementById('video');
 const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
-const layer = document.createElement('canvas'), lctx = layer.getContext('2d');   // all shadows, opaque
-const blobCan = document.createElement('canvas'), bctx = blobCan.getContext('2d');
+const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 let W = 0, H = 0, PW = 320, PH = 180;
 const GW = 200; let GH = 112, cellW = 1, cellH = 1;
-let sampleIdx = new Int32Array(0), exclude = new Uint8Array(0), mask = new Uint8Array(0), labels = new Int32Array(0);
+let sampleIdx, exclude, ref, refAcc, raw, prevRaw, drawn, eroded, mask, labels;
+let refReady = false, refCaptureAt = 0, refFrames = 0;
+const REF_FRAMES = 10;
 let stream = null;
 
 function resize() {
@@ -154,12 +150,14 @@ function resize() {
   H = canvas.height = layer.height = window.innerHeight;
   GH = Math.max(1, Math.round(GW * H / W));
   cellW = W / GW; cellH = H / GH;
-  blobCan.width = GW; blobCan.height = GH;
   updateMapping();
 }
 function rebuildSampling() {
   const n = GW * GH;
-  sampleIdx = new Int32Array(n); exclude = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
+  sampleIdx = new Int32Array(n); exclude = new Uint8Array(n);
+  ref = new Float32Array(n); refAcc = new Float32Array(n);
+  raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
+  eroded = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
   const pad = 0.015;
   for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
     const i = gy * GW + gx, sx = (gx + 0.5) / GW, sy = (gy + 0.5) / GH;
@@ -168,6 +166,12 @@ function rebuildSampling() {
     if (frameRect && sx > frameRect.x - pad && sx < frameRect.x + frameRect.w + pad &&
         sy > frameRect.y - pad && sy < frameRect.y + frameRect.h + pad) exclude[i] = 1;
   }
+  refReady = false;
+}
+// Learn what the empty, lit wall looks like (after a short delay so the projection has settled)
+function memoriseWall(delayMs = 300) {
+  refReady = false; refFrames = 0; refAcc.fill(0);
+  refCaptureAt = performance.now() + delayMs;
 }
 window.addEventListener('resize', resize);
 
@@ -180,145 +184,130 @@ async function startCamera(id) {
   PW = 320; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 180;
   proc.width = PW; proc.height = PH;
   rebuildSampling();
+  memoriseWall(1500);
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
   const current = stream.getVideoTracks()[0].getSettings().deviceId;
   camSel.innerHTML = devices.map((d, i) => `<option value="${d.deviceId}" ${d.deviceId === current ? 'selected' : ''}>${d.label || 'Camera ' + (i + 1)}</option>`).join('');
 }
 
-function isYellow(r, g, b) {
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
-  if (d === 0 || mx / 255 < cfg.valMin || d / mx < cfg.satMin) return false;
-  let h;
-  if (mx === r) h = 60 * (((g - b) / d) % 6); else if (mx === g) h = 60 * ((b - r) / d + 2); else h = 60 * ((r - g) / d + 4);
-  if (h < 0) h += 360;
-  return h >= cfg.hueMin && h <= cfg.hueMax;
+// Cells covered by the butterfly the program itself is drawing: the camera sees our own
+// projected shadow there, so we keep the previous reading instead of trusting the camera.
+function markDrawn() {
+  drawn.fill(0);
+  if (!B.active || B.alpha < 0.05) return;
+  const r = B.sprite.R * cfg.butterflyScale * 0.9 + cfg.softness * 2;
+  const x0 = Math.max(0, Math.floor((B.x - r) / cellW)), x1 = Math.min(GW - 1, Math.ceil((B.x + r) / cellW));
+  const y0 = Math.max(0, Math.floor((B.y - r) / cellH)), y1 = Math.min(GH - 1, Math.ceil((B.y + r) / cellH));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const dx = (x + 0.5) * cellW - B.x, dy = (y + 0.5) * cellH - B.y;
+    if (dx * dx + dy * dy <= r * r) drawn[y * GW + x] = 1;
+  }
 }
-function readMask() {
+function readShadows(now) {
   if (video.readyState < 2) return false;
   pctx.drawImage(video, 0, 0, PW, PH);
-  const data = pctx.getImageData(0, 0, PW, PH).data;
-  for (let i = 0; i < mask.length; i++) {
+  const d = pctx.getImageData(0, 0, PW, PH).data;
+  markDrawn();
+  const capturing = !refReady && now >= refCaptureAt && mode === 'run';
+  for (let i = 0; i < raw.length; i++) {
     const p = sampleIdx[i];
-    mask[i] = p >= 0 && isYellow(data[p], data[p + 1], data[p + 2]) ? 1 : 0;
+    if (p < 0) { raw[i] = 0; continue; }
+    const lum = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    if (capturing) { refAcc[i] += lum; raw[i] = 0; continue; }
+    if (drawn[i]) { raw[i] = prevRaw[i]; continue; }
+    if (!refReady) { raw[i] = 0; continue; }
+    const r = ref[i];
+    raw[i] = r > 25 && lum < r * cfg.darkRatio ? 1 : 0;
+    if (!raw[i]) ref[i] += (lum - r) * 0.02;      // follow slow changes in light / camera exposure
+  }
+  if (capturing && ++refFrames >= REF_FRAMES) {
+    for (let i = 0; i < ref.length; i++) ref[i] = refAcc[i] / REF_FRAMES;
+    refReady = true;
+  }
+  prevRaw.set(raw);
+  // Opening (erode, then dilate) removes speckle and thin lines such as a stick holding the paper
+  const on = (j) => j < 0 || sampleIdx[j] < 0 || raw[j];
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+    const i = y * GW + x;
+    eroded[i] = raw[i] && on(x > 0 ? i - 1 : -1) && on(x < GW - 1 ? i + 1 : -1) && on(y > 0 ? i - GW : -1) && on(y < GH - 1 ? i + GW : -1) ? 1 : 0;
+  }
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+    const i = y * GW + x;
+    mask[i] = !exclude[i] && sampleIdx[i] >= 0 && (eroded[i] || (x > 0 && eroded[i - 1]) || (x < GW - 1 && eroded[i + 1]) ||
+              (y > 0 && eroded[i - GW]) || (y < GH - 1 && eroded[i + GW])) ? 1 : 0;
   }
   return true;
 }
-// Largest connected yellow blob outside the photo frame
-function largestBlob() {
+// Connected shadows. "edge" = touches the edge of the projection (an arm reaching in).
+function findShadows() {
   labels.fill(0);
-  let best = null, label = 0;
-  const stack = [];
+  const comps = [], stack = [];
+  let label = 0;
   for (let s = 0; s < mask.length; s++) {
-    if (!mask[s] || exclude[s] || labels[s]) continue;
+    if (!mask[s] || labels[s]) continue;
     label++; labels[s] = label; stack.push(s);
     const cells = [];
+    let ex = 0, ey = 0, en = 0;
     while (stack.length) {
       const i = stack.pop(); cells.push(i);
       const x = i % GW, y = (i / GW) | 0;
-      const nb = [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1];
-      for (const j of nb) if (j >= 0 && mask[j] && !exclude[j] && !labels[j]) { labels[j] = label; stack.push(j); }
+      let atEdge = x === 0 || y === 0 || x === GW - 1 || y === GH - 1;
+      for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1]) {
+        if (j < 0) continue;
+        if (sampleIdx[j] < 0) atEdge = true;
+        else if (mask[j] && !labels[j]) { labels[j] = label; stack.push(j); }
+      }
+      if (atEdge) { ex += x; ey += y; en++; }
     }
-    if (!best || cells.length > best.cells.length) best = { cells };
+    let sx = 0, sy = 0, minX = GW, minY = GH, maxX = 0, maxY = 0;
+    for (const i of cells) {
+      const x = i % GW, y = (i / GW) | 0;
+      sx += x; sy += y;
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    const n = cells.length;
+    comps.push({ label, cells, count: n, mx: sx / n, my: sy / n, minX, minY, maxX, maxY,
+                 edge: en > 0, rootX: en ? ex / en : 0, rootY: en ? ey / en : 0 });
   }
-  if (!best) return null;
-  let sx = 0, sy = 0, minX = GW, minY = GH, maxX = 0, maxY = 0;
-  for (const i of best.cells) {
-    const x = i % GW, y = (i / GW) | 0;
-    sx += x; sy += y;
-    if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+  let hand = null, fly = null;
+  for (const c of comps) {
+    if (c.edge) { if (c.count >= cfg.minHand && (!hand || c.count > hand.count)) hand = c; }
+    else if (c.count >= cfg.minBlob && (!fly || c.count > fly.count)) fly = c;
   }
-  const n = best.cells.length;
-  return { cells: best.cells, count: n, mx: sx / n, my: sy / n, minX, minY, maxX, maxY };
-}
-function paintBlob(blob) {
-  const img = bctx.createImageData(GW, GH);
-  for (const i of blob.cells) { img.data[i * 4 + 3] = 255; }
-  bctx.putImageData(img, 0, 0);
+  return { hand, fly };
 }
 
 // ---------------------------------------------------------------------------
-// Hand tracking (MediaPipe Hand Landmarker)
+// Hand shadow: the fingertip is the point of the shadow farthest from where the arm enters
 // ---------------------------------------------------------------------------
-let handLandmarker = null, mpStatus = 'loading hand model...';
-let lastVideoTime = -1, hand = null, handSeenAt = -1e9, handAlpha = 0, fakeHand = false, mouse = { x: 0, y: 0 };
-async function loadHands() {
-  try {
-    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-    const { FilesetResolver, HandLandmarker } = await import(base + '/vision_bundle.mjs');
-    const fileset = await FilesetResolver.forVisionTasks(base + '/wasm');
-    const opts = (delegate) => ({
-      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
-      runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.5, minTrackingConfidence: 0.5
-    });
-    try { handLandmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
-    catch { handLandmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
-    mpStatus = 'hand model ready';
-  } catch (e) {
-    mpStatus = 'hand model failed: ' + e.message;
-    console.error(e);
+let tip = null, handSeenAt = -1e9, handComp = null, flyComp = null;
+function updateHand(h, now) {
+  handComp = h;
+  if (!h) return;
+  let best = -1, bx = 0, by = 0;
+  for (const i of h.cells) {
+    const x = i % GW, y = (i / GW) | 0, d = (x - h.rootX) ** 2 + (y - h.rootY) ** 2;
+    if (d > best) { best = d; bx = x; by = y; }
   }
+  const t = { x: (bx + 0.5) * cellW, y: (by + 0.5) * cellH, rx: (h.rootX + 0.5) * cellW, ry: (h.rootY + 0.5) * cellH };
+  if (!tip || now - handSeenAt > 300) tip = t;
+  else for (const k of ['x', 'y', 'rx', 'ry']) tip[k] += (t[k] - tip[k]) * 0.5;
+  handSeenAt = now;
 }
-// Rough open-hand shape used by the H (fake hand) test mode; units relative to hand size, wrist at origin
-const HAND_TEMPLATE = [[0,0],[-.35,-.15],[-.6,-.35],[-.8,-.55],[-.95,-.75],[-.3,-.9],[-.38,-1.3],[-.42,-1.55],[-.45,-1.8],
-  [-.05,-.95],[-.05,-1.4],[-.05,-1.68],[-.05,-1.95],[.18,-.9],[.22,-1.3],[.25,-1.55],[.27,-1.78],[.38,-.78],[.48,-1.08],[.55,-1.28],[.6,-1.45]];
-function updateHand(now) {
-  let pts = null;
-  if (fakeHand) {
-    const s = 90; pts = HAND_TEMPLATE.map(([x, y]) => [mouse.x + 0.45 * s + x * s, mouse.y + 1.8 * s + y * s]);
-  } else if (handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
-    const res = handLandmarker.detectForVideo(video, now);
-    if (res.landmarks && res.landmarks.length) {
-      pts = res.landmarks[0].map(p => { const [x, y] = applyH(c2s, p.x, p.y); return [x * W, y * H]; });
-    }
-  } else if (!fakeHand && hand && now - handSeenAt < 50) {
-    return; // no new video frame yet
-  }
-  if (pts) {
-    if (!hand || now - handSeenAt > 300) hand = pts.map(p => p.slice());
-    else for (let i = 0; i < 21; i++) { hand[i][0] += (pts[i][0] - hand[i][0]) * 0.55; hand[i][1] += (pts[i][1] - hand[i][1]) * 0.55; }
-    handSeenAt = now;
-  }
-}
-const handPresent = (now) => hand && (now - handSeenAt) < cfg.handLostSeconds * 1000;
+const handPresent = (now) => tip && (now - handSeenAt) < cfg.handLostSeconds * 1000;
 function handPerch() {
-  // land on the index fingertip of the SHADOW hand, nudged back toward the finger
-  const tip = hand[8], j = hand[7];
-  return [tip[0] * 0.75 + j[0] * 0.25 + cfg.shadowDX, tip[1] * 0.75 + j[1] * 0.25 + cfg.shadowDY];
-}
-function drawHandShadow(g) {
-  const L = hand, size = Math.hypot(L[9][0] - L[0][0], L[9][1] - L[0][1]), fw = size * 0.26;
-  g.save();
-  g.translate(cfg.shadowDX, cfg.shadowDY);
-  g.globalAlpha = handAlpha;
-  g.fillStyle = g.strokeStyle = '#000';
-  g.lineCap = g.lineJoin = 'round';
-  // forearm
-  const ax = L[0][0] - L[9][0], ay = L[0][1] - L[9][1];
-  g.lineWidth = size * 0.8;
-  g.beginPath(); g.moveTo(L[0][0], L[0][1]); g.lineTo(L[0][0] + ax * 1.6, L[0][1] + ay * 1.6); g.stroke();
-  // palm
-  g.lineWidth = fw;
-  g.beginPath();
-  [0, 1, 2, 5, 9, 13, 17].forEach((k, i) => i ? g.lineTo(L[k][0], L[k][1]) : g.moveTo(L[k][0], L[k][1]));
-  g.closePath(); g.fill(); g.stroke();
-  // fingers
-  [[1, 2, 3, 4, 1.15], [5, 6, 7, 8, 1], [9, 10, 11, 12, 1.05], [13, 14, 15, 16, 0.95], [17, 18, 19, 20, 0.8]].forEach(f => {
-    g.lineWidth = fw * f[4];
-    g.beginPath(); g.moveTo(L[f[0]][0], L[f[0]][1]);
-    for (let k = 1; k < 4; k++) g.lineTo(L[f[k]][0], L[f[k]][1]);
-    g.stroke();
-  });
-  g.restore();
+  // sit just inside the fingertip of the real shadow
+  const dx = tip.rx - tip.x, dy = tip.ry - tip.y, d = Math.hypot(dx, dy) || 1, back = cellW * 2;
+  return [tip.x + dx / d * back, tip.y + dy / d * back];
 }
 
 // ---------------------------------------------------------------------------
 // Shadow butterfly
 // ---------------------------------------------------------------------------
 let B = { active: false };
-let holdStart = 0, lastBlobAt = 0, lastBlob = null, cooldownUntil = 0, holdProgress = 0;
+let holdStart = 0, lastFlyAt = 0, lastFly = null, cooldownUntil = 0, holdProgress = 0;
 
-// Turn the detected paper silhouette into a sprite, rotated so the wings lie left-right
+// Turn the real butterfly shadow into a sprite, rotated so the wings lie left-right
 function makeSprite(blob) {
   let cxx = 0, cyy = 0, cxy = 0;
   for (const i of blob.cells) {
@@ -343,7 +332,7 @@ function makeSprite(blob) {
   g.drawImage(small, -(blob.mx - blob.minX + 0.5) * cellW, -(blob.my - blob.minY + 0.5) * cellH, bw * cellW, bh * cellH);
   return { canvas: sprite, R, theta };
 }
-// Used when Space is pressed with no paper in view
+// Used when Space is pressed with no butterfly shadow in view
 function defaultSprite() {
   const R = 60, c = document.createElement('canvas'); c.width = c.height = 2 * R;
   const g = c.getContext('2d'); g.translate(R, R); g.fillStyle = '#000';
@@ -356,8 +345,9 @@ function defaultSprite() {
 }
 function spawn(blob, now) {
   const sprite = blob ? makeSprite(blob) : defaultSprite();
-  const x = blob ? (blob.mx + 0.5) * cellW + cfg.shadowDX : W / 2;
-  const y = blob ? (blob.my + 0.5) * cellH + cfg.shadowDY : H * 0.65;
+  // it starts exactly on the real shadow, then peels away from it
+  const x = blob ? (blob.mx + 0.5) * cellW : W / 2;
+  const y = blob ? (blob.my + 0.5) * cellH : H * 0.65;
   B = { active: true, mode: 'liftoff', modeAt: now, x, y, vx: 0, vy: 0, homeX: x, homeY: y,
         rot: sprite.theta, phase: 0, flap: 1, alpha: 1, sprite, t: 0 };
   holdStart = 0; holdProgress = 0;
@@ -389,10 +379,10 @@ function updateButterfly(dt, now) {
   const since = (now - B.modeAt) / 1000;
   const hasHand = handPresent(now);
   switch (B.mode) {
-    case 'liftoff': {  // step 2: the shadow peels away from the paper and flutters
+    case 'liftoff': {  // step 2: the shadow peels away from the real one and flutters
       flyFlap(dt, 4 + since * 2);
       B.x = B.homeX + Math.sin(B.t * 3) * 10;
-      B.y = B.homeY - Math.min(1, since / 1.6) * 40 + Math.sin(B.t * 5) * 4;
+      B.y = B.homeY - Math.min(1, since / 1.6) * 50 + Math.sin(B.t * 5) * 4;
       if (since > 1.8) { B.vx = 0; B.vy = -cfg.flySpeed * 0.6; setMode('toFrame', now); }
       break;
     }
@@ -411,7 +401,7 @@ function updateButterfly(dt, now) {
       if (hasHand && since > cfg.frameStaySeconds) { B.vx = 0; B.vy = -cfg.flySpeed * 0.5; setMode('toHand', now); }
       break;
     }
-    case 'toHand': {   // step 6: fly back to your shadow hand
+    case 'toHand': {   // step 6: fly back to your hand's shadow
       flyFlap(dt, 7);
       if (!hasHand) { setMode('fading', now); break; }
       const [hx, hy] = handPerch();
@@ -422,10 +412,9 @@ function updateButterfly(dt, now) {
       restFlap(dt);
       if (!hasHand) { setMode('fading', now); break; }
       const [hx, hy] = handPerch();
-      B.x += (hx - B.x) * Math.min(1, dt * 12);
-      B.y += (hy - B.y) * Math.min(1, dt * 12);
-      const f = Math.atan2(hand[8][1] - hand[5][1], hand[8][0] - hand[5][0]) + Math.PI / 2;
-      B.rot = angleLerp(B.rot, f, Math.min(1, dt * 5));
+      B.x += (hx - B.x) * Math.min(1, dt * 10);
+      B.y += (hy - B.y) * Math.min(1, dt * 10);
+      B.rot = angleLerp(B.rot, Math.atan2(tip.y - tip.ry, tip.x - tip.rx) + Math.PI / 2, Math.min(1, dt * 5));
       break;
     }
     case 'fading': {   // step 7: hand gone, the butterfly slowly disappears
@@ -453,30 +442,29 @@ function drawButterfly(g) {
 // Setup modes: calibration (C) and photo frame (F)
 // ---------------------------------------------------------------------------
 let mode = 'run';          // 'run' | 'calib' | 'frame'
-let calPts = [], drag = null, debug = false;
+let calPts = [], drag = null, debug = false, showMask = false;
 const hint = document.getElementById('hint');
 function setSetupMode(m) {
+  const wasSetup = mode !== 'run';
   mode = m; calPts = []; drag = null;
   document.body.classList.toggle('setup', m !== 'run');
   hint.style.display = m === 'run' ? 'none' : 'block';
   if (m === 'calib') hint.textContent = 'Calibrate: in the camera preview, click the projected red corners in order 1, 2, 3, 4. Esc cancels.';
-  if (m === 'frame') hint.textContent = 'Frame: drag a box over the yellow photo frame, then click where the butterfly should perch. F or Esc when done.';
+  if (m === 'frame') hint.textContent = 'Frame: drag a box over the photo frame, then click where the butterfly should perch. F or Esc when done.';
+  if (m === 'run' && wasSetup && !refReady) memoriseWall(800);
 }
 function pipRect() {
   const w = Math.min(W * 0.5, H * 0.5 * PW / PH), h = w * PH / PW;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
-canvas.addEventListener('mousemove', e => {
-  mouse.x = e.clientX; mouse.y = e.clientY;
-  if (drag) { drag.x1 = e.clientX; drag.y1 = e.clientY; }
-});
+canvas.addEventListener('mousemove', e => { if (drag) { drag.x1 = e.clientX; drag.y1 = e.clientY; } });
 canvas.addEventListener('mousedown', e => {
   if (mode === 'calib') {
     const r = pipRect();
     const nx = (e.clientX - r.x) / r.w, ny = (e.clientY - r.y) / r.h;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
-    if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); setSetupMode('run'); }
+    if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); setSetupMode('run'); memoriseWall(800); }
   } else if (mode === 'frame') {
     drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
   }
@@ -486,28 +474,28 @@ canvas.addEventListener('mouseup', () => {
   const w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0);
   if (w > 15 && h > 15) {
     frameRect = { x: Math.min(drag.x0, drag.x1) / W, y: Math.min(drag.y0, drag.y1) / H, w: w / W, h: h / H };
-    save('sb_frame', frameRect); rebuildSampling();
+    save('sb_frame', frameRect); rebuildSampling(); memoriseWall(800);
   } else {
     perch = { x: drag.x0 / W, y: drag.y0 / H }; save('sb_perch', perch);
   }
   drag = null;
 });
+
 // Hotkeys that tune settings without showing any UI on the projection
 const ADJUST = {
-  'arrowleft':  ['shadowDX', -2, -10], 'arrowright': ['shadowDX', 2, 10],
-  'arrowup':    ['shadowDY', -2, -10], 'arrowdown':  ['shadowDY', 2, 10],
+  '1': ['darkRatio', -0.05], '2': ['darkRatio', 0.05],
+  '3': ['minBlob', -5], '4': ['minBlob', 5],
   '[': ['shadowAlpha', -0.05], ']': ['shadowAlpha', 0.05],
   '-': ['softness', -0.5], '=': ['softness', 0.5],
   ',': ['bg', -10], '.': ['bg', 10],
-  '9': ['butterflyScale', -0.05], '0': ['butterflyScale', 0.05],
-  '1': ['hueMin', -2], '2': ['hueMin', 2], '3': ['hueMax', -2], '4': ['hueMax', 2],
-  '5': ['satMin', -0.03], '6': ['satMin', 0.03], '7': ['valMin', -0.03], '8': ['valMin', 0.03]
+  '9': ['butterflyScale', -0.05], '0': ['butterflyScale', 0.05]
 };
 function adjust(key, step) {
   const s = SLIDERS.find(x => x[0] === key);
   cfg[key] = Math.min(s[3], Math.max(s[2], Math.round((cfg[key] + step) * 1000) / 1000));
-  save('sb_cfg', cfg);
+  save('sb2_cfg', cfg);
   buildSliders();
+  if (key === 'bg') memoriseWall(500);   // wall brightness changed
   console.log(`${key} = ${cfg[key]}`);
 }
 async function nextCamera() {
@@ -515,32 +503,31 @@ async function nextCamera() {
   if (cams.length < 2) return;
   const cur = stream?.getVideoTracks()[0].getSettings().deviceId;
   const next = cams[(cams.findIndex(c => c.deviceId === cur) + 1) % cams.length];
-  cfg.cameraId = next.deviceId; save('sb_cfg', cfg);
+  cfg.cameraId = next.deviceId; save('sb2_cfg', cfg);
   try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
 }
-let showMask = false;
 window.addEventListener('keyup', e => { if (e.key.toLowerCase() === 'v') showMask = false; });
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') { if (k !== 'escape') return; }
   const a = ADJUST[k];
-  if (a && mode === 'run') { e.preventDefault(); adjust(a[0], e.shiftKey && a[2] !== undefined ? a[2] : a[1]); return; }
+  if (a && mode === 'run') { e.preventDefault(); adjust(a[0], a[1]); return; }
   if (k === 'v') { showMask = true; return; }
   if (k === 'k') { nextCamera(); return; }
+  if (k === 'b') { memoriseWall(300); return; }
   if (k === 'escape') setSetupMode('run');
   else if (k === 'c') setSetupMode(mode === 'calib' ? 'run' : 'calib');
   else if (k === 'f') setSetupMode(mode === 'frame' ? 'run' : 'frame');
   else if (k === 'd') { debug = !debug; document.body.classList.toggle('debug', debug); }
-  else if (k === ' ') { e.preventDefault(); spawn(lastBlob, performance.now()); }
-  else if (k === 'h') fakeHand = !fakeHand;
+  else if (k === ' ') { e.preventDefault(); spawn(lastFly, performance.now()); }
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
-  else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb_cfg', cfg); updateMapping(); }
+  else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb2_cfg', cfg); updateMapping(); }
   else if (k === 'enter') goFullscreen();
 });
 function goFullscreen() { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); }
 
 // ---------------------------------------------------------------------------
-// Settings panel
+// Settings panel (D, optional)
 // ---------------------------------------------------------------------------
 const camSel = document.getElementById('camSel'), statusEl = document.getElementById('status');
 function buildSliders() {
@@ -550,67 +537,57 @@ function buildSliders() {
   document.querySelectorAll('#sliders input').forEach(inp => inp.addEventListener('input', () => {
     cfg[inp.dataset.key] = parseFloat(inp.value);
     document.getElementById('v_' + inp.dataset.key).textContent = inp.value;
-    save('sb_cfg', cfg);
+    save('sb2_cfg', cfg);
   }));
 }
 camSel.addEventListener('change', async () => {
-  cfg.cameraId = camSel.value; save('sb_cfg', cfg);
+  cfg.cameraId = camSel.value; save('sb2_cfg', cfg);
   try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
 });
 document.getElementById('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
+document.getElementById('btnWall').onclick = () => memoriseWall(500);
 document.getElementById('btnClearCal').onclick = () => { calib = null; save('sb_calib', null); updateMapping(); };
-document.getElementById('btnDefaults').onclick = () => { const id = cfg.cameraId; cfg = Object.assign({}, DEFAULTS, { cameraId: id }); save('sb_cfg', cfg); buildSliders(); updateMapping(); };
+document.getElementById('btnDefaults').onclick = () => { const id = cfg.cameraId; cfg = Object.assign({}, DEFAULTS, { cameraId: id }); save('sb2_cfg', cfg); buildSliders(); updateMapping(); };
 
 // ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
-let lastT = performance.now(), fps = 0, blob = null;
+let lastT = performance.now(), fps = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
 
-  if (readMask()) blob = largestBlob();
-  updateHand(now);
-  handAlpha += ((handPresent(now) ? 1 : 0) - handAlpha) * Math.min(1, dt * 6);
+  if (mode === 'run' && readShadows(now) && refReady) {
+    const { hand, fly } = findShadows();
+    updateHand(hand, now);
+    flyComp = fly;
+  } else { handComp = null; flyComp = null; }
 
-  // Step 1: paper butterfly must be seen for holdSeconds
+  // Step 1: a floating shadow (the paper butterfly) must be seen for holdSeconds
   if (!B.active && mode === 'run' && now > cooldownUntil) {
-    if (blob && blob.count >= cfg.minBlob) {
-      lastBlobAt = now; lastBlob = blob;
-      if (!holdStart) holdStart = now;
-    }
-    if (now - lastBlobAt > 400) { holdStart = 0; lastBlob = null; }
+    if (flyComp) { lastFlyAt = now; lastFly = flyComp; if (!holdStart) holdStart = now; }
+    if (now - lastFlyAt > 400) { holdStart = 0; lastFly = null; }
     holdProgress = holdStart ? (now - holdStart) / (cfg.holdSeconds * 1000) : 0;
-    if (holdProgress >= 1) spawn(lastBlob, now);
+    if (holdProgress >= 1) spawn(lastFly, now);
   }
   if (B.active) updateButterfly(dt, now);
 
-  // --- draw shadows into one opaque layer, so overlapping shadows don't get darker
-  lctx.clearRect(0, 0, W, H);
-  if (!B.active && lastBlob && holdStart) {
-    // the paper's cast shadow slowly "comes alive" while it is being detected
-    paintBlob(lastBlob);
-    lctx.save();
-    lctx.globalAlpha = 0.25 + 0.75 * Math.min(1, holdProgress);
-    lctx.imageSmoothingEnabled = true;
-    lctx.drawImage(blobCan, cfg.shadowDX, cfg.shadowDY, W, H);
-    lctx.restore();
-  }
-  if (hand && handAlpha > 0.01) drawHandShadow(lctx);   // steps 4-5
-  if (B.active) drawButterfly(lctx);
-
-  // --- compose the projector image
+  // --- projector image: lit wall + the living shadow butterfly
   const bg = cfg.bg | 0;
   ctx.fillStyle = `rgb(${bg},${bg},${bg})`;
   ctx.fillRect(0, 0, W, H);
-  ctx.save();
-  ctx.globalAlpha = cfg.shadowAlpha;
-  if (cfg.softness > 0) ctx.filter = `blur(${cfg.softness}px)`;
-  ctx.drawImage(layer, 0, 0);
-  ctx.restore();
+  if (B.active) {
+    lctx.clearRect(0, 0, W, H);
+    drawButterfly(lctx);
+    ctx.save();
+    ctx.globalAlpha = cfg.shadowAlpha;
+    if (cfg.softness > 0) ctx.filter = `blur(${cfg.softness}px)`;
+    ctx.drawImage(layer, 0, 0);
+    ctx.restore();
+  }
 
   if (mode === 'calib') drawCalibration();
-  if (mode === 'frame' || debug || showMask) drawOverlay(mode === 'frame' || showMask);
+  if (mode === 'frame' || debug || showMask) drawOverlay();
   if (debug) updateStatus();
   requestAnimationFrame(frame);
 }
@@ -631,16 +608,18 @@ function drawCalibration() {
     ctx.fillText(String(i + 1), p.x + x * p.w + 8, p.y + y * p.h - 8);
   });
 }
-function drawOverlay(showFrameSetup) {
-  // yellow cells the camera sees, drawn magenta so the camera can't mistake them for paper (blue = inside the photo frame, ignored)
+function drawOverlay() {
+  // detected shadows: magenta = butterfly candidate, cyan = hand, blue = other shadows
+  const hl = handComp ? handComp.label : -1, fl = flyComp ? flyComp.label : -1;
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
-    ctx.fillStyle = exclude[i] ? 'rgba(60,140,255,.55)' : 'rgba(230,0,200,.7)';
+    const l = labels[i];
+    ctx.fillStyle = l === fl ? 'rgba(230,0,200,.8)' : l === hl ? 'rgba(0,210,230,.8)' : 'rgba(60,110,255,.5)';
     ctx.fillRect((i % GW) * cellW, ((i / GW) | 0) * cellH, cellW, cellH);
   }
-  if (blob) {
-    ctx.strokeStyle = '#f50'; ctx.lineWidth = 2;
-    ctx.strokeRect(blob.minX * cellW, blob.minY * cellH, (blob.maxX - blob.minX + 1) * cellW, (blob.maxY - blob.minY + 1) * cellH);
+  if (tip && handComp) {
+    ctx.strokeStyle = '#0a0'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2); ctx.stroke();
   }
   if (frameRect) {
     ctx.strokeStyle = '#06f'; ctx.lineWidth = 3; ctx.setLineDash([8, 6]);
@@ -650,24 +629,20 @@ function drawOverlay(showFrameSetup) {
   ctx.strokeStyle = '#06f'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.moveTo(px - 16, py); ctx.lineTo(px + 16, py); ctx.moveTo(px, py - 16); ctx.lineTo(px, py + 16); ctx.stroke();
   if (drag) { ctx.strokeStyle = '#06f'; ctx.strokeRect(drag.x0, drag.y0, drag.x1 - drag.x0, drag.y1 - drag.y0); }
-  if (hand && !showFrameSetup) {
-    ctx.fillStyle = '#d00';
-    for (const [x, y] of hand) { ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill(); }
-  }
-  if (!B.active && holdProgress > 0) {
-    ctx.fillStyle = '#000'; ctx.font = '16px system-ui';
-    ctx.fillText(`detecting ${(holdProgress * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds}s`, 16, H - 20);
-  }
+  ctx.fillStyle = '#000'; ctx.font = '16px system-ui';
+  const msg = !refReady ? 'memorising the empty wall... keep it clear'
+            : !B.active && holdProgress > 0 ? `butterfly ${(holdProgress * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds}s` : '';
+  if (msg) ctx.fillText(msg, 16, H - 20);
 }
 function updateStatus() {
   statusEl.textContent =
     `fps         ${fps.toFixed(0)}\n` +
     `camera      ${video.videoWidth}x${video.videoHeight}\n` +
     `calibrated  ${calib ? 'yes' : 'no (mirror ' + (cfg.mirror ? 'on' : 'off') + ')'}\n` +
-    `hands       ${mpStatus}${fakeHand ? ' [fake hand]' : ''}\n` +
-    `hand seen   ${handPresent(performance.now()) ? 'yes' : 'no'}\n` +
-    `paper blob  ${blob ? blob.count + ' cells' : 'none'}\n` +
-    `butterfly   ${B.active ? B.mode : 'waiting'}`;
+    `wall        ${refReady ? 'memorised' : 'memorising...'}\n` +
+    `hand shadow ${handComp ? handComp.count + ' cells' : 'none'}\n` +
+    `butterfly   ${flyComp ? flyComp.count + ' cells' : 'none'}\n` +
+    `state       ${B.active ? B.mode : 'waiting'}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -681,11 +656,11 @@ document.getElementById('startBtn').onclick = async () => {
     goFullscreen();
     await startCamera(cfg.cameraId).catch(() => startCamera(''));
     document.getElementById('start').style.display = 'none';
-    loadHands();
     resize();
+    memoriseWall(1500);
     requestAnimationFrame(t => { lastT = t; frame(t); });
   } catch (e) {
-    err.textContent = 'Could not open the camera: ' + e.message + '. Serve this file from localhost (see notes) and allow camera access.';
+    err.textContent = 'Could not open the camera: ' + e.message + '. Allow camera access and try again.';
   }
 };
 </script>

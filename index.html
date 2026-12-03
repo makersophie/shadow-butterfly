@@ -71,8 +71,8 @@
 // ---------------------------------------------------------------------------
 const DEFAULTS = {
   darkRatio: 0.6,          // a spot counts as shadow when darker than this fraction of the empty wall
-  minBlob: 25,             // smallest floating shadow (grid cells) that counts as the butterfly
-  minHand: 40,             // smallest shadow from the edge that counts as a hand
+  minBlob: 100,             // smallest floating shadow (grid cells) that counts as the butterfly
+  minHand: 160,             // smallest shadow from the edge that counts as a hand
   holdSeconds: 5,          // step 1: how long the butterfly shadow must be seen
   shadowAlpha: 0.6, softness: 3, bg: 235,
   butterflyScale: 1.0, flySpeed: 380,
@@ -82,8 +82,8 @@ const DEFAULTS = {
   mirror: true, cameraId: ''
 };
 const SLIDERS = [
-  ['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Min butterfly shadow', 5, 400, 1],
-  ['minHand', 'Min hand shadow', 10, 600, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
+  ['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Min butterfly shadow', 20, 1600, 1],
+  ['minHand', 'Min hand shadow', 40, 2400, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
   ['shadowAlpha', 'Butterfly darkness', 0.1, 1, 0.01], ['softness', 'Butterfly blur', 0, 12, 0.5],
   ['bg', 'Background light', 0, 255, 1], ['butterflyScale', 'Butterfly scale', 0.3, 2.5, 0.05],
   ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
@@ -92,7 +92,7 @@ const SLIDERS = [
 ];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
-let cfg = Object.assign({}, DEFAULTS, load('sb2_cfg', {}));
+let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 let frameRect = load('sb_frame', null); // {x,y,w,h} normalised screen coords
 let perch = load('sb_perch', null);     // {x,y} normalised screen coords
@@ -138,9 +138,10 @@ const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
 const video = document.getElementById('video');
 const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
-let W = 0, H = 0, PW = 320, PH = 180;
-const GW = 200; let GH = 112, cellW = 1, cellH = 1;
-let sampleIdx, exclude, ref, refAcc, raw, prevRaw, drawn, eroded, mask, labels;
+let W = 0, H = 0, PW = 640, PH = 360;
+const GW = 400; let GH = 225, cellW = 1, cellH = 1;   // detection grid (finer = smoother shapes)
+const OPEN_R = 2;   // how thin a line must be to be ignored (cells)
+let sampleIdx, exclude, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
 let refReady = false, refCaptureAt = 0, refFrames = 0;
 const REF_FRAMES = 10;
 let stream = null;
@@ -157,7 +158,7 @@ function rebuildSampling() {
   sampleIdx = new Int32Array(n); exclude = new Uint8Array(n);
   ref = new Float32Array(n); refAcc = new Float32Array(n);
   raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
-  eroded = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
+  eroded = new Uint8Array(n); tmp = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
   const pad = 0.015;
   for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
     const i = gy * GW + gx, sx = (gx + 0.5) / GW, sy = (gy + 0.5) / GH;
@@ -181,7 +182,7 @@ async function startCamera(id) {
   stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: id ? { deviceId: { exact: id }, ...size } : size });
   video.srcObject = stream;
   await video.play();
-  PW = 320; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 180;
+  PW = 640; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 360;
   proc.width = PW; proc.height = PH;
   rebuildSampling();
   memoriseWall(1500);
@@ -226,16 +227,19 @@ function readShadows(now) {
   }
   prevRaw.set(raw);
   // Opening (erode, then dilate) removes speckle and thin lines such as a stick holding the paper
-  const on = (j) => j < 0 || sampleIdx[j] < 0 || raw[j];
-  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
-    const i = y * GW + x;
-    eroded[i] = raw[i] && on(x > 0 ? i - 1 : -1) && on(x < GW - 1 ? i + 1 : -1) && on(y > 0 ? i - GW : -1) && on(y < GH - 1 ? i + GW : -1) ? 1 : 0;
-  }
-  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
-    const i = y * GW + x;
-    mask[i] = !exclude[i] && sampleIdx[i] >= 0 && (eroded[i] || (x > 0 && eroded[i - 1]) || (x < GW - 1 && eroded[i + 1]) ||
-              (y > 0 && eroded[i - GW]) || (y < GH - 1 && eroded[i + GW])) ? 1 : 0;
-  }
+  let a = eroded, b = tmp;
+  a.set(raw);
+  const pass = (src, dst, erode) => {
+    for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+      const i = y * GW + x;
+      const n = [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1];
+      if (erode) dst[i] = src[i] && n.every(j => j < 0 || sampleIdx[j] < 0 || src[j]) ? 1 : 0;
+      else dst[i] = src[i] || n.some(j => j >= 0 && src[j]) ? 1 : 0;
+    }
+  };
+  for (let k = 0; k < OPEN_R; k++) { pass(a, b, true); [a, b] = [b, a]; }
+  for (let k = 0; k < OPEN_R; k++) { pass(a, b, false); [a, b] = [b, a]; }
+  for (let i = 0; i < mask.length; i++) mask[i] = !exclude[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
   return true;
 }
 // Connected shadows. "edge" = touches the edge of the projection (an arm reaching in).
@@ -328,8 +332,12 @@ function makeSprite(blob) {
   const g = sprite.getContext('2d');
   g.translate(R, R); g.rotate(-theta);
   g.imageSmoothingEnabled = true;
-  g.filter = `blur(${Math.max(1, cellW * 0.35)}px)`;
+  g.filter = `blur(${Math.max(1.5, cellW * 0.9)}px)`;
   g.drawImage(small, -(blob.mx - blob.minX + 0.5) * cellW, -(blob.my - blob.minY + 0.5) * cellH, bw * cellW, bh * cellH);
+  // re-sharpen the blurred edge so the outline is smooth instead of blocky
+  const im = g.getImageData(0, 0, 2 * R, 2 * R), px = im.data;
+  for (let i = 3; i < px.length; i += 4) px[i] = Math.max(0, Math.min(255, (px[i] - 110) * 4));
+  g.putImageData(im, 0, 0);
   return { canvas: sprite, R, theta };
 }
 // Used when Space is pressed with no butterfly shadow in view
@@ -484,7 +492,7 @@ canvas.addEventListener('mouseup', () => {
 // Hotkeys that tune settings without showing any UI on the projection
 const ADJUST = {
   '1': ['darkRatio', -0.05], '2': ['darkRatio', 0.05],
-  '3': ['minBlob', -5], '4': ['minBlob', 5],
+  '3': ['minBlob', -20], '4': ['minBlob', 20],
   '[': ['shadowAlpha', -0.05], ']': ['shadowAlpha', 0.05],
   '-': ['softness', -0.5], '=': ['softness', 0.5],
   ',': ['bg', -10], '.': ['bg', 10],
@@ -493,7 +501,7 @@ const ADJUST = {
 function adjust(key, step) {
   const s = SLIDERS.find(x => x[0] === key);
   cfg[key] = Math.min(s[3], Math.max(s[2], Math.round((cfg[key] + step) * 1000) / 1000));
-  save('sb2_cfg', cfg);
+  save('sb3_cfg', cfg);
   buildSliders();
   if (key === 'bg') memoriseWall(500);   // wall brightness changed
   console.log(`${key} = ${cfg[key]}`);
@@ -503,7 +511,7 @@ async function nextCamera() {
   if (cams.length < 2) return;
   const cur = stream?.getVideoTracks()[0].getSettings().deviceId;
   const next = cams[(cams.findIndex(c => c.deviceId === cur) + 1) % cams.length];
-  cfg.cameraId = next.deviceId; save('sb2_cfg', cfg);
+  cfg.cameraId = next.deviceId; save('sb3_cfg', cfg);
   try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
 }
 window.addEventListener('keyup', e => { if (e.key.toLowerCase() === 'v') showMask = false; });
@@ -521,7 +529,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'd') { debug = !debug; document.body.classList.toggle('debug', debug); }
   else if (k === ' ') { e.preventDefault(); spawn(lastFly, performance.now()); }
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
-  else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb2_cfg', cfg); updateMapping(); }
+  else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb3_cfg', cfg); updateMapping(); }
   else if (k === 'enter') goFullscreen();
 });
 function goFullscreen() { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}); }
@@ -537,17 +545,17 @@ function buildSliders() {
   document.querySelectorAll('#sliders input').forEach(inp => inp.addEventListener('input', () => {
     cfg[inp.dataset.key] = parseFloat(inp.value);
     document.getElementById('v_' + inp.dataset.key).textContent = inp.value;
-    save('sb2_cfg', cfg);
+    save('sb3_cfg', cfg);
   }));
 }
 camSel.addEventListener('change', async () => {
-  cfg.cameraId = camSel.value; save('sb2_cfg', cfg);
+  cfg.cameraId = camSel.value; save('sb3_cfg', cfg);
   try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
 });
 document.getElementById('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
 document.getElementById('btnWall').onclick = () => memoriseWall(500);
 document.getElementById('btnClearCal').onclick = () => { calib = null; save('sb_calib', null); updateMapping(); };
-document.getElementById('btnDefaults').onclick = () => { const id = cfg.cameraId; cfg = Object.assign({}, DEFAULTS, { cameraId: id }); save('sb2_cfg', cfg); buildSliders(); updateMapping(); };
+document.getElementById('btnDefaults').onclick = () => { const id = cfg.cameraId; cfg = Object.assign({}, DEFAULTS, { cameraId: id }); save('sb3_cfg', cfg); buildSliders(); updateMapping(); };
 
 // ---------------------------------------------------------------------------
 // Main loop

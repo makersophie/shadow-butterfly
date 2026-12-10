@@ -109,9 +109,13 @@ if (!cfg.personV3) { cfg.showPerson = true; cfg.projectFrame = true; cfg.personV
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 let frameQuad = load('sb_frameQuad', null);   // [[x,y] x4] normalised screen coords: TL, TR, BR, BL of the photo frame
+const DEFAULT_FRAME = [[0.58, 0.14], [0.84, 0.14], [0.84, 0.68], [0.58, 0.68]];
 let perchUV = load('sb_perchUV', null);       // [u,v] inside the frame (0..1): the drawn person's hand
 { const old = load('sb_frame', null);
-  if (!frameQuad && old) frameQuad = [[old.x, old.y], [old.x + old.w, old.y], [old.x + old.w, old.y + old.h], [old.x, old.y + old.h]]; }
+  if (!frameQuad && old) frameQuad = [[old.x, old.y], [old.x + old.w, old.y], [old.x + old.w, old.y + old.h], [old.x, old.y + old.h]];
+  // the framed person is there from the start: if no frame was ever placed (or it is off screen), use a default spot
+  const onScreen = frameQuad && frameQuad.every(q => q[0] > -0.05 && q[0] < 1.05 && q[1] > -0.05 && q[1] < 1.05);
+  if (!onScreen) frameQuad = DEFAULT_FRAME.map(q => q.slice()); }
 
 // ---------------------------------------------------------------------------
 // Homography (camera <-> projector), all in normalised 0..1 coordinates

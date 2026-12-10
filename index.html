@@ -184,9 +184,9 @@ function rebuildSampling() {
   ref = new Float32Array(n); refAcc = new Float32Array(n);
   raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
   eroded = new Uint8Array(n); tmp = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
-  // the frame grown by 12% around its centre: nothing in or right around it counts as a shadow
+  // the frame grown by 35% around its centre: nothing in or around it counts as a shadow (the projected person is dark too)
   const fq = frameQuad ? (() => { const c = frameQuad.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
-    return frameQuad.map(q => [c[0] + (q[0] - c[0]) * 1.12, c[1] + (q[1] - c[1]) * 1.12]); })() : null;
+    return frameQuad.map(q => [c[0] + (q[0] - c[0]) * 1.35, c[1] + (q[1] - c[1]) * 1.35]); })() : null;
   for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
     const i = gy * GW + gx, sx = (gx + 0.5) / GW, sy = (gy + 0.5) / GH;
     const [cx, cy] = applyH(s2c, sx, sy);
@@ -1013,7 +1013,7 @@ window.addEventListener('keydown', e => {
   else if (k === ' ') { e.preventDefault(); spawn(lastFly, performance.now()); }
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
   else if (k === 't') { testHand = !testHand; mouseHeld = false; }
-  else if (k === 'p') { cfg.showPerson = !cfg.showPerson; save('sb3_cfg', cfg); }
+  else if (k === 'p') { cfg.showPerson = !cfg.showPerson; save('sb3_cfg', cfg); memoriseWall(500); }
   else if (k === 'o') { cfg.projectFrame = !cfg.projectFrame; save('sb3_cfg', cfg); memoriseWall(500); }
   else if (k === 's') { cfg.shapeMode = cfg.shapeMode === 'preset' ? 'detected' : 'preset'; save('sb3_cfg', cfg); }
   else if (k === 'l') document.getElementById('shapeFile').click();

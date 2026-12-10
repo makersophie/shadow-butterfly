@@ -45,6 +45,9 @@
       hold <code>V</code> to outline the detected shadows (green = butterfly, light blue = hand).
     </div>
     <div style="margin-top:8px">
+      Butterfly shape: <code>S</code> preset shape / traced shadow, <code>L</code> load a butterfly image as the preset (or drop it on the page).
+    </div>
+    <div style="margin-top:8px">
       Testing: <code>Space</code> spawn a butterfly, <code>T</code> mouse test mode (hold the mouse button = your hand), <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
     </div>
     <button id="startBtn">Start</button>
@@ -64,6 +67,7 @@
   <div id="status"></div>
 </div>
 <div id="hint"></div>
+<input type="file" id="shapeFile" accept="image/*" style="display:none">
 
 <script type="module">
 // ---------------------------------------------------------------------------
@@ -79,6 +83,8 @@ const DEFAULTS = {
   frameStaySeconds: 3,     // minimum time at the frame before a hand can call it back
   handLostSeconds: 0.8,    // step 7: hand shadow must be gone this long before fading starts
   fadeSeconds: 3.5, cooldownSeconds: 4,
+  shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
+  presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
   showPerson: false,       // project a person into the frame (P), or land on a person already drawn there
   personAlpha: 0.85,       // darkness of the person in the frame
   personX: 0.72,           // where the person stands inside the frame (0 = left, 1 = right)
@@ -92,6 +98,7 @@ const SLIDERS = [
   ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
   ['handLostSeconds', 'Hand lost delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5],
   ['cooldownSeconds', 'Cooldown (s)', 0, 15, 0.5],
+  ['presetSize', 'Preset butterfly size', 0.04, 0.4, 0.01],
   ['personAlpha', 'Person darkness', 0.2, 1, 0.05], ['personX', 'Person position in frame', 0, 1, 0.01]
 ];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
@@ -408,13 +415,127 @@ function defaultSprite() {
   g.fillRect(-3, -30, 6, 58);
   return { canvas: c, R, theta: 0 };
 }
+// ---------------------------------------------------------------------------
+// Butterfly skeleton: the captured shadow is cut into a body and four wings
+// (fore/hind, left/right), each hinged on the body axis. A raised wing casts a narrower shadow.
+// ---------------------------------------------------------------------------
+function rigFromSprite(c, R) {
+  const S = 2 * R, d = c.getContext('2d').getImageData(0, 0, S, S).data;
+  const on = (x, y) => d[(y * S + x) * 4 + 3] > 128;
+  let yTop = S, yBot = 0, span = 0; const half = new Float32Array(S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y)) {
+    yTop = Math.min(yTop, y); yBot = Math.max(yBot, y);
+    half[y] = Math.max(half[y], Math.abs(x - R)); span = Math.max(span, Math.abs(x - R));
+  }
+  if (yBot - yTop < 6 || span < 4) return null;
+  // fore/hind split = the narrowest row (the notch between the wings) in the middle of the body
+  const hgt = yBot - yTop, a = Math.round(yTop + hgt * 0.3), b = Math.round(yTop + hgt * 0.7);
+  let splitY = Math.round(yTop + hgt * 0.5), best = Infinity;
+  for (let y = a; y <= b; y++) if (half[y] < best) { best = half[y]; splitY = y; }
+  const bodyW = Math.max(3, span * 0.14);
+  const part = (test) => {
+    const pc = document.createElement('canvas'); pc.width = pc.height = S;
+    const g = pc.getContext('2d'), img = g.createImageData(S, S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y) && test(x, y)) img.data[(y * S + x) * 4 + 3] = d[(y * S + x) * 4 + 3];
+    g.putImageData(img, 0, 0); return pc;
+  };
+  return { R, parts: {
+    LF: part((x, y) => x <= R && y < splitY), LH: part((x, y) => x <= R && y >= splitY),
+    RF: part((x, y) => x >= R && y < splitY), RH: part((x, y) => x >= R && y >= splitY),
+    body: part((x) => Math.abs(x - R) <= bodyW / 2) } };
+}
+const WING = { up: 75, down: -15, downShare: 0.4, hindLag: 0.12 };
+const ease3 = (t) => t * t * (3 - 2 * t);
+// one wingbeat: fast downstroke, slower upstroke; 1 = wings up, 0 = wings down
+function stroke(p) { p = ((p % 1) + 1) % 1; return p < WING.downShare ? 1 - ease3(p / WING.downShare) : ease3((p - WING.downShare) / (1 - WING.downShare)); }
+function trackTurn(dt) {
+  const dr = (((B.rot - B.prevRot) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  B.turn += (Math.max(-1, Math.min(1, dr / Math.max(dt, 1e-3) * 0.3)) - B.turn) * Math.min(1, dt * 4);
+  B.prevRot = B.rot;
+}
+function setWings(f, h, bob) {
+  const side = (k) => 1 + (k[0] === 'L' ? 1 : -1) * B.turn * 0.35;   // turning: the outer wing beats wider
+  B.pose.LF = f * side('LF'); B.pose.RF = f * side('RF'); B.pose.LH = h * side('LH'); B.pose.RH = h * side('RH');
+  B.pose.bob = bob;
+}
+// ---------------------------------------------------------------------------
+// Preset butterfly shape: a built-in drawing, or an image the user loads (L or drag & drop).
+// A loaded image stays in this browser only.
+// ---------------------------------------------------------------------------
+function builtInShape() {
+  const c = document.createElement('canvas'); c.width = 420; c.height = 360;
+  const g = c.getContext('2d'); g.translate(210, 170); g.fillStyle = '#000'; g.strokeStyle = '#000';
+  for (const s of [-1, 1]) {
+    g.beginPath(); g.moveTo(0, -20); g.bezierCurveTo(s * 60, -140, s * 200, -150, s * 185, -70); g.bezierCurveTo(s * 175, -20, s * 90, 0, 0, 5); g.fill();
+    g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(s * 120, 10, s * 150, 80, s * 95, 130); g.bezierCurveTo(s * 60, 160, s * 15, 110, 0, 60); g.fill();
+    g.lineWidth = 4; g.beginPath(); g.moveTo(s * 3, -60); g.quadraticCurveTo(s * 18, -110, s * 34, -118); g.stroke();
+  }
+  g.beginPath(); g.ellipse(0, 10, 8, 80, 0, 0, Math.PI * 2); g.fill();
+  return c;
+}
+// photo or PNG -> black silhouette, keeping only the largest shape (drops logos, text, specks)
+function silhouetteFromImage(img) {
+  const k = Math.min(1, 500 / Math.max(img.width, img.height));
+  const w = Math.round(img.width * k), h = Math.round(img.height * k);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h);
+  const im = g.getImageData(0, 0, w, h), d = im.data;
+  let transparent = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 200) { transparent = true; break; }
+  let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  const thr = (sum / (d.length / 4)) * 0.75;
+  for (let i = 0; i < d.length; i += 4) {
+    const dark = transparent ? d[i + 3] > 128 : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < thr;
+    d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = dark ? 255 : 0;
+  }
+  const lab = new Int32Array(w * h); let best = 0, bestN = 0, cur = 0;
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (!d[s0 * 4 + 3] || lab[s0]) continue;
+    cur++; let n = 0; const st = [s0]; lab[s0] = cur;
+    while (st.length) { const i = st.pop(); n++; const x = i % w, y = (i / w) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) if (j >= 0 && d[j * 4 + 3] && !lab[j]) { lab[j] = cur; st.push(j); } }
+    if (n > bestN) { bestN = n; best = cur; }
+  }
+  for (let i = 0; i < w * h; i++) if (lab[i] !== best) d[i * 4 + 3] = 0;
+  g.putImageData(im, 0, 0); return c;
+}
+let presetShape = builtInShape();
+{ const url = load('sb_shape', null);
+  if (url) { const img = new Image(); img.onload = () => { presetShape = silhouetteFromImage(img); }; img.src = url; } }
+function usePresetImage(file) {
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => { presetShape = silhouetteFromImage(img); save('sb_shape', presetShape.toDataURL('image/png')); cfg.shapeMode = 'preset'; save('sb3_cfg', cfg); };
+  img.src = URL.createObjectURL(file);
+}
+// preset shape -> sprite at the preset size, turned upright (wings left-right) like a traced shadow
+function presetSprite() {
+  const src = presetShape;
+  const sc = (W * cfg.presetSize) / src.width;
+  const w = Math.max(4, Math.round(src.width * sc)), h = Math.max(4, Math.round(src.height * sc));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(src, 0, 0, w, h);
+  const d = c.getContext('2d').getImageData(0, 0, w, h).data;
+  let n = 0, sx = 0, sy = 0, cxx = 0, cyy = 0, cxy = 0, far = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) { n++; sx += x; sy += y; }
+  if (n < 10) return defaultSprite();
+  const mx = sx / n, my = sy / n;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) {
+    const dx = x - mx, dy = y - my; cxx += dx * dx; cyy += dy * dy; cxy += dx * dy; far = Math.max(far, dx * dx + dy * dy);
+  }
+  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy), R = Math.ceil(Math.sqrt(far)) + 10;
+  const sprite = document.createElement('canvas'); sprite.width = sprite.height = 2 * R;
+  const g = sprite.getContext('2d'); g.translate(R, R); g.rotate(-theta); g.drawImage(c, -mx, -my);
+  return { canvas: sprite, R, theta: 0 };
+}
 function spawn(blob, now) {
-  const sprite = blob ? makeSprite(blob) : defaultSprite();
+  const sprite = cfg.shapeMode === 'preset' ? presetSprite() : blob ? makeSprite(blob) : defaultSprite();
   // it starts exactly on the real shadow, then peels away from it
   const x = blob ? (blob.mx + 0.5) * cellW : W / 2;
   const y = blob ? (blob.my + 0.5) * cellH : H * 0.65;
   B = { active: true, mode: 'liftoff', modeAt: now, x, y, vx: 0, vy: 0, homeX: x, homeY: y,
-        rot: sprite.theta, phase: 0, flap: 1, alpha: 1, sprite, t: 0 };
+        rot: sprite.theta, phase: 0, flap: 1, alpha: 1, sprite, t: 0,
+        rig: rigFromSprite(sprite.canvas, sprite.R), pose: { LF: 0, LH: 0, RF: 0, RH: 0, bob: 0 },
+        turn: 0, prevRot: sprite.theta, glideLeft: 0, nextGlide: 2.5, rest: { a: 20, target: 0, hold: 0 } };
   holdStart = 0; holdProgress = 0;
 }
 function perchPoint() {
@@ -438,8 +559,37 @@ function steer(tx, ty, dt, speed) {
   if (Math.hypot(B.vx, B.vy) > 20) B.rot = angleLerp(B.rot, Math.atan2(B.vy, B.vx) + Math.PI / 2, Math.min(1, dt * 6));
   return d;
 }
-function flyFlap(dt, hz) { B.phase += dt * hz * Math.PI * 2; B.flap = 0.18 + 0.82 * Math.abs(Math.cos(B.phase)); }
-function restFlap(dt) { B.phase += dt * 0.7 * Math.PI * 2; B.flap = 0.62 + 0.38 * Math.cos(B.phase); }
+// flying: wingbeats with the hindwings a little behind, body lifting on each downstroke, short glides now and then
+function flyFlap(dt, hz, canGlide = true) {
+  trackTurn(dt);
+  const sc = B.sprite.R * cfg.butterflyScale;
+  if (canGlide && B.glideLeft <= 0 && (B.nextGlide -= dt) <= 0 && Math.hypot(B.vx, B.vy) > 150) {
+    B.glideLeft = 0.5 + Math.random() * 0.6; B.nextGlide = 2 + Math.random() * 2.5;
+  }
+  if (B.glideLeft > 0) {
+    B.glideLeft -= dt;
+    const a = 5 + Math.sin(B.t * 9) * 3;
+    setWings(a, a, Math.sin(B.t * 2) * sc * 0.02);
+  } else {
+    B.phase += dt * hz;
+    const f = WING.down + (WING.up - WING.down) * stroke(B.phase);
+    const h = WING.down + (WING.up - WING.down) * stroke(B.phase - WING.hindLag);
+    setWings(f, h, -sc * 0.07 * (1 - stroke(B.phase)));
+  }
+  B.flap = Math.max(0.18, Math.cos(B.pose.LF * Math.PI / 180));
+}
+// resting: wings slowly open and close, with pauses
+function restFlap(dt) {
+  trackTurn(dt);
+  const r = B.rest;
+  if (r.hold > 0) r.hold -= dt;
+  else {
+    r.a += (r.target - r.a) * Math.min(1, dt * 1.6);
+    if (Math.abs(r.a - r.target) < 1) { r.target = r.target > 30 ? 0 : 50 + Math.random() * 25; r.hold = Math.random() < 0.4 ? 1 + Math.random() * 2 : 0.2; }
+  }
+  setWings(r.a, r.a * 0.85, 0);
+  B.flap = Math.max(0.18, Math.cos(B.pose.LF * Math.PI / 180));
+}
 
 function updateButterfly(dt, now) {
   B.t += dt;
@@ -447,7 +597,7 @@ function updateButterfly(dt, now) {
   const hasHand = handPresent(now);
   switch (B.mode) {
     case 'liftoff': {  // step 2: the shadow peels away from the real one and flutters
-      flyFlap(dt, 4 + since * 2);
+      flyFlap(dt, 4 + since * 2, false);
       B.x = B.homeX + Math.sin(B.t * 3) * 10;
       B.y = B.homeY - Math.min(1, since / 1.6) * 50 + Math.sin(B.t * 5) * 4;
       if (since > 1.8) { B.vx = 0; B.vy = -cfg.flySpeed * 0.6; setMode('toFrame', now); }
@@ -496,13 +646,18 @@ function updateButterfly(dt, now) {
   }
 }
 function drawButterfly(g) {
-  const s = B.sprite;
+  const s = B.sprite, r = B.rig;
   g.save();
-  g.globalAlpha = Math.max(0, B.alpha);
   g.translate(B.x, B.y);
   g.rotate(B.rot);
-  g.scale(cfg.butterflyScale * B.flap, cfg.butterflyScale);   // wings folding = narrower shadow
-  g.drawImage(s.canvas, -s.R, -s.R);
+  g.scale(cfg.butterflyScale, cfg.butterflyScale);
+  if (!r) { g.scale(B.flap, 1); g.drawImage(s.canvas, -s.R, -s.R); g.restore(); return; }
+  g.translate(0, B.pose.bob);
+  for (const k of ['LH', 'RH', 'LF', 'RF']) {             // each wing folds toward its hinge on the body
+    g.save(); g.scale(Math.max(0.04, Math.cos(B.pose[k] * Math.PI / 180)), 1);
+    g.drawImage(r.parts[k], -r.R, -r.R); g.restore();
+  }
+  g.drawImage(r.parts.body, -r.R, -r.R);
   g.restore();
 }
 
@@ -694,6 +849,10 @@ window.addEventListener('mouseup', () => {
   drag = null;
 });
 
+document.getElementById('shapeFile').addEventListener('change', e => usePresetImage(e.target.files[0]));
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { e.preventDefault(); usePresetImage(e.dataTransfer.files[0]); });
+
 // Hotkeys that tune settings without showing any UI on the projection
 const ADJUST = {
   '1': ['darkRatio', -0.05], '2': ['darkRatio', 0.05],
@@ -736,6 +895,8 @@ window.addEventListener('keydown', e => {
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
   else if (k === 't') { testHand = !testHand; mouseHeld = false; }
   else if (k === 'p') { cfg.showPerson = !cfg.showPerson; save('sb3_cfg', cfg); }
+  else if (k === 's') { cfg.shapeMode = cfg.shapeMode === 'preset' ? 'detected' : 'preset'; save('sb3_cfg', cfg); }
+  else if (k === 'l') document.getElementById('shapeFile').click();
   else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb3_cfg', cfg); updateMapping(); }
   else if (k === 'enter') goFullscreen();
 });
@@ -799,7 +960,7 @@ function frame(now) {
     lctx.clearRect(0, 0, W, H);
     drawButterfly(lctx);
     ctx.save();
-    ctx.globalAlpha = cfg.shadowAlpha;
+    ctx.globalAlpha = cfg.shadowAlpha * Math.max(0, B.alpha);
     if (cfg.softness > 0) ctx.filter = `blur(${cfg.softness}px)`;
     ctx.drawImage(layer, 0, 0);
     ctx.restore();

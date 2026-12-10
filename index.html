@@ -35,7 +35,7 @@
       a shadow that reaches in from the edge (your hand and arm) calls it back.</div>
     <div style="margin-top:10px">Drag this window to the projector, keep the wall empty for two seconds after pressing Start (the program memorises the empty wall).</div>
     <div style="margin-top:10px">
-      Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> drag the four corners onto the photo frame, Shift+click the drawn person's hand where the butterfly lands, <code>P</code> project a person into the frame instead,
+      Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> drag the four corners onto the photo frame, Shift+click the drawn person's hand where the butterfly lands, <code>P</code> project a person into the frame instead, <code>O</code> project the frame itself (dark frame + white mat),
       <code>B</code> memorise the empty wall again, <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
     </div>
     <div style="margin-top:8px">
@@ -85,7 +85,8 @@ const DEFAULTS = {
   fadeSeconds: 3.5, cooldownSeconds: 4,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
   presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
-  showPerson: false,       // project a person into the frame (P), or land on a person already drawn there
+  showPerson: false,
+  projectFrame: false,     // draw a frame with a white mat at the frame corners (O)       // project a person into the frame (P), or land on a person already drawn there
   personAlpha: 0.85,       // darkness of the person in the frame
   personX: 0.72,           // where the person stands inside the frame (0 = left, 1 = right)
   mirror: true, cameraId: ''
@@ -540,7 +541,7 @@ function spawn(blob, now) {
 }
 function perchPoint() {
   const Hq = frameQuad ? quadH() : null;
-  if (Hq && cfg.showPerson && PS.arm) return figToScreen(Hq, fingerPerch(PS.arm));
+  if (Hq && cfg.showPerson && PS.arm) { const Hp = personH(); if (Hp) return figToScreen(Hp, fingerPerch(PS.arm)); }
   if (Hq && perchUV) return applyH(Hq, perchUV[0], perchUV[1]);
   if (Hq) return applyH(Hq, 0.75, 0.4);
   return [W * 0.2, H * 0.25];
@@ -678,9 +679,33 @@ const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 
 const SH_R = [410, 418], SH_L = [190, 418], REST = [430, 780], REACH = [492, 250];
 const quadPx = () => frameQuad.map(q => [q[0] * W, q[1] * H]);
 function quadH() { return homography(SCREEN_CORNERS, quadPx()); }
+// a projected frame: dark moulding, white mat; the person stands on the mat
+function frameInsets() {
+  const q = quadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const w = (d(q[0], q[1]) + d(q[3], q[2])) / 2, h = (d(q[0], q[3]) + d(q[1], q[2])) / 2, t = Math.min(w, h);
+  return { fu: 0.055 * t / w, fv: 0.055 * t / h, mu: 0.13 * t / w, mv: 0.13 * t / h };
+}
+function insetQuad(Hq, u, v) { return [[u, v], [1 - u, v], [1 - u, 1 - v], [u, 1 - v]].map(([a, b]) => applyH(Hq, a, b)); }
+function personQuadPx() {
+  if (!cfg.projectFrame) return quadPx();
+  const Hq = quadH(); if (!Hq) return quadPx();
+  const k = frameInsets(); return insetQuad(Hq, k.mu, k.mv);
+}
+function personH() { return homography(SCREEN_CORNERS, personQuadPx()); }
+function drawProjectedFrame() {
+  if (!frameQuad || !cfg.projectFrame) return;
+  const Hq = quadH(); if (!Hq) return;
+  const k = frameInsets();
+  const fill = (pts, col) => { ctx.fillStyle = col; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.fill(); };
+  fill(insetQuad(Hq, 0, 0), '#141414');                        // moulding
+  fill(insetQuad(Hq, k.fu, k.fv), '#ffffff');                  // mat
+  ctx.save(); ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 1.5;
+  const pr = insetQuad(Hq, k.mu * 0.92, k.mv * 0.92);          // edge of the print on the mat
+  ctx.beginPath(); pr.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke(); ctx.restore();
+}
 const figToScreen = (Hq, p) => applyH(Hq, p[0] / fig.width, p[1] / FH);
 function fitFigureToFrame() {
-  const q = quadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const q = personQuadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const aspect = ((d(q[0], q[1]) + d(q[3], q[2])) / 2) / Math.max(1, (d(q[0], q[3]) + d(q[1], q[2])) / 2);
   const fw = Math.max(200, Math.round(FH * aspect));
   if (Math.abs(fw - fig.width) > 4) fig.width = fw;
@@ -749,7 +774,7 @@ function drawFigure() {
 // perspective warp: a grid of triangles, each drawn with an affine transform
 function drawTri(g, img, s0, s1, s2, d0, d1, d2) {
   const cx = (d0[0] + d1[0] + d2[0]) / 3, cy = (d0[1] + d1[1] + d2[1]) / 3;
-  const grow = (p) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * 0.7, p[1] + dy / l * 0.7]; };
+  const grow = (p) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * 1.3, p[1] + dy / l * 1.3]; };
   const e1x = s1[0] - s0[0], e1y = s1[1] - s0[1], e2x = s2[0] - s0[0], e2y = s2[1] - s0[1];
   const f1x = d1[0] - d0[0], f1y = d1[1] - d0[1], f2x = d2[0] - d0[0], f2y = d2[1] - d0[1];
   const det = e1x * e2y - e2x * e1y; if (Math.abs(det) < 1e-9) return;
@@ -781,7 +806,7 @@ function drawCameraUnderlay() {
 }
 function drawPerson() {
   if (!frameQuad || !cfg.showPerson) return;
-  const Hq = quadH(); if (!Hq) return;
+  const Hq = personH(); if (!Hq) return;
   if (personLayer.width !== W || personLayer.height !== H) { personLayer.width = W; personLayer.height = H; }
   fitFigureToFrame(); drawFigure();
   plx.clearRect(0, 0, W, H);
@@ -905,6 +930,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
   else if (k === 't') { testHand = !testHand; mouseHeld = false; }
   else if (k === 'p') { cfg.showPerson = !cfg.showPerson; save('sb3_cfg', cfg); }
+  else if (k === 'o') { cfg.projectFrame = !cfg.projectFrame; save('sb3_cfg', cfg); memoriseWall(500); }
   else if (k === 's') { cfg.shapeMode = cfg.shapeMode === 'preset' ? 'detected' : 'preset'; save('sb3_cfg', cfg); }
   else if (k === 'l') document.getElementById('shapeFile').click();
   else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb3_cfg', cfg); updateMapping(); }
@@ -965,7 +991,7 @@ function frame(now) {
   ctx.fillStyle = `rgb(${bg},${bg},${bg})`;
   ctx.fillRect(0, 0, W, H);
   if (mode === 'frame') drawCameraUnderlay();
-  if (mode !== 'calib') drawPerson();
+  if (mode !== 'calib') { drawProjectedFrame(); drawPerson(); }
   drawTestHand();
   if (B.active) {
     lctx.clearRect(0, 0, W, H);

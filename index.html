@@ -769,6 +769,16 @@ function drawWarped(g, img, Hq, n = 12) {
     drawTri(g, img, [x0, y0], [x1, y1], [x0, y1], P[j][i], P[j + 1][i + 1], P[j + 1][i]);
   }
 }
+// In frame setup (F): show what the camera sees, warped into projector space, so the real frame is visible on screen
+function drawCameraUnderlay() {
+  if (video.readyState < 2) return;
+  pctx.drawImage(video, 0, 0, PW, PH);
+  const c2s = homography(SCREEN_CORNERS.map(([x, y]) => applyH(s2c, x, y)), SCREEN_CORNERS);
+  if (!c2s) return;
+  const quad = SCREEN_CORNERS.map(([x, y]) => { const [u, v] = applyH(c2s, x, y); return [u * W, v * H]; });
+  const Hc = homography(SCREEN_CORNERS, quad); if (!Hc) return;
+  ctx.save(); ctx.globalAlpha = 0.9; drawWarped(ctx, proc, Hc, 16); ctx.restore();
+}
 function drawPerson() {
   if (!frameQuad || !cfg.showPerson) return;
   const Hq = quadH(); if (!Hq) return;
@@ -812,7 +822,7 @@ function setSetupMode(m) {
   document.body.classList.toggle('setup', m !== 'run');
   hint.style.display = m === 'run' ? 'none' : 'block';
   if (m === 'calib') hint.textContent = 'Calibrate: in the camera preview, click the projected red corners in order 1, 2, 3, 4. Esc cancels.';
-  if (m === 'frame') { hint.textContent = 'Frame: drag the four blue corners onto the photo frame (drag inside to move it). Shift+click the hand the butterfly lands on. F or Esc when done.';
+  if (m === 'frame') { hint.textContent = 'Frame: the camera view is shown underneath. Drag the four blue corners onto the photo frame (drag inside to move it). Shift+click the hand the butterfly lands on. F or Esc when done.';
     if (!frameQuad) frameQuad = [[0.36, 0.14], [0.62, 0.14], [0.62, 0.52], [0.36, 0.52]]; }
   if (m === 'run' && wasSetup && !refReady) memoriseWall(800);
 }
@@ -954,6 +964,7 @@ function frame(now) {
   const bg = cfg.bg | 0;
   ctx.fillStyle = `rgb(${bg},${bg},${bg})`;
   ctx.fillRect(0, 0, W, H);
+  if (mode === 'frame') drawCameraUnderlay();
   if (mode !== 'calib') drawPerson();
   drawTestHand();
   if (B.active) {

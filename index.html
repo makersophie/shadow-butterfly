@@ -89,7 +89,7 @@ const DEFAULTS = {
   projectFrame: true,     // draw a frame with a white mat at the frame corners (O)       // project a person into the frame (P), or land on a person already drawn there
   personAlpha: 0.85,       // darkness of the person in the frame
   personX: 0.72,           // where the person stands inside the frame (0 = left, 1 = right)
-  farScale: 0.35,          // butterfly size at the frame, relative to its size near you (distance)
+  farSize: 0.12,           // butterfly wingspan at the frame, as a fraction of the frame's height (distance)
   mirror: true, cameraId: ''
 };
 const SLIDERS = [
@@ -97,7 +97,7 @@ const SLIDERS = [
   ['minHand', 'Min hand shadow', 40, 2400, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
   ['shadowAlpha', 'Butterfly darkness', 0.1, 1, 0.01], ['softness', 'Butterfly blur', 0, 12, 0.5],
   ['bg', 'Background light', 0, 255, 1], ['butterflyScale', 'Butterfly scale', 0.3, 2.5, 0.05],
-  ['farScale', 'Butterfly size at the frame', 0.1, 1, 0.05], ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
+  ['farSize', 'Butterfly size at the frame', 0.03, 0.5, 0.01], ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
   ['handLostSeconds', 'Hand lost delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5],
   ['cooldownSeconds', 'Cooldown (s)', 0, 15, 0.5],
   ['presetSize', 'Preset butterfly size', 0.04, 0.4, 0.01],
@@ -606,7 +606,18 @@ function restFlap(dt) {
 }
 
 // distance feeling: 0 = near you (full size), 1 = far away at the frame (farScale)
-const depthScale = () => 1 + (cfg.farScale - 1) * ease3(Math.min(1, Math.max(0, B.depth || 0)));
+function depthScale() {
+  const k = ease3(Math.min(1, Math.max(0, B.depth || 0)));
+  if (k <= 0) return 1;
+  // size at the frame: a fixed share of the frame's height, whatever size the butterfly started at
+  let farMul = 0.35;
+  if (frameQuad) {
+    const q = quadPx(), fh = (Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) + Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1])) / 2;
+    const span = B.sprite.R * 2 * 0.85 * cfg.butterflyScale;
+    farMul = Math.min(1, (fh * cfg.farSize) / Math.max(1, span));
+  }
+  return 1 + (farMul - 1) * k;
+}
 function legTo(tx, ty) { B.legDist = Math.max(40, Math.hypot(tx - B.x, ty - B.y)); }
 function updateButterfly(dt, now) {
   B.t += dt;
@@ -978,7 +989,7 @@ const ADJUST = {
   '-': ['softness', -0.5], '=': ['softness', 0.5],
   ',': ['bg', -10], '.': ['bg', 10],
   '9': ['butterflyScale', -0.05], '0': ['butterflyScale', 0.05],
-  '5': ['farScale', -0.05], '6': ['farScale', 0.05]
+  '5': ['farSize', -0.02], '6': ['farSize', 0.02]
 };
 function adjust(key, step) {
   const s = SLIDERS.find(x => x[0] === key);

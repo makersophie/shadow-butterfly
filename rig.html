@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Butterfly Rig Test</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #ebebeb; color: #222; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #side { width: 280px; padding: 16px; background: #1d1d1d; color: #eee; font-size: 13px; overflow: auto; }
+  #side h2 { font-size: 15px; margin: 0 0 6px; font-weight: 600; }
+  #side p { color: #aaa; margin: 4px 0 12px; line-height: 1.45; }
+  #side label { display: flex; justify-content: space-between; margin: 10px 0 2px; }
+  #side input[type=range] { width: 100%; }
+  .modes { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+  .modes button, #side .btn { padding: 6px 10px; border-radius: 6px; border: 1px solid #555; background: #2b2b2b; color: #eee; cursor: pointer; }
+  .modes button.on { background: #eee; color: #111; }
+  #drop { margin-top: 14px; border: 1px dashed #666; border-radius: 8px; padding: 12px; text-align: center; color: #aaa; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><canvas id="stage"></canvas></div>
+  <div id="side">
+    <h2>Step 1 · Skeleton and wingbeat</h2>
+    <p>The butterfly is split into a body and four wings (fore and hind, left and right), each hinged at the body. Press S to show the skeleton.</p>
+    <div class="modes" id="modes"></div>
+    <div id="sliders"></div>
+    <label><span>Show skeleton (S)</span><input type="checkbox" id="skel"></label>
+    <div id="drop">Drop a photo of your butterfly's shadow (or a black silhouette PNG) here to rig your own shape<br><br>
+      <input type="file" id="file" accept="image/*"></div>
+    <p style="margin-top:12px"><button class="btn" id="reset">Default butterfly</button></p>
+  </div>
+</div>
+
+<script>
+{
+// ===========================================================================
+// RIG: split a butterfly silhouette into body + 4 wings, each hinged at the body
+// (written so it can later be moved into the main program unchanged)
+// ===========================================================================
+
+// Find the wingspan direction with PCA and redraw the shape upright: wings left-right, body vertical.
+function orient(src) {
+  const w = src.width, h = src.height, d = src.getContext('2d').getImageData(0, 0, w, h).data;
+  let n = 0, sx = 0, sy = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) { n++; sx += x; sy += y; }
+  if (n < 20) return null;
+  const mx = sx / n, my = sy / n;
+  let cxx = 0, cyy = 0, cxy = 0, far = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) {
+    const dx = x - mx, dy = y - my; cxx += dx * dx; cyy += dy * dy; cxy += dx * dy;
+    far = Math.max(far, dx * dx + dy * dy);
+  }
+  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const R = Math.ceil(Math.sqrt(far)) + 8;
+  const c = document.createElement('canvas'); c.width = c.height = 2 * R;
+  const g = c.getContext('2d');
+  g.translate(R, R); g.rotate(-theta); g.drawImage(src, -mx, -my);
+  return { canvas: c, R, theta };
+}
+
+function buildRig(src) {
+  const o = orient(src); if (!o) return null;
+  const { canvas, R } = o, S = 2 * R;
+  const d = canvas.getContext('2d').getImageData(0, 0, S, S).data;
+  const on = (x, y) => d[(y * S + x) * 4 + 3] > 128;
+  // vertical extent and half-width of every row, measured from the body axis (x = R)
+  let yTop = S, yBot = 0, span = 0;
+  const half = new Float32Array(S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y)) {
+    yTop = Math.min(yTop, y); yBot = Math.max(yBot, y);
+    half[y] = Math.max(half[y], Math.abs(x - R)); span = Math.max(span, Math.abs(x - R));
+  }
+  // the "waist" between fore and hind wings = narrowest row in the middle of the body
+  const hgt = yBot - yTop, a = Math.round(yTop + hgt * 0.3), b = Math.round(yTop + hgt * 0.7);
+  let splitY = Math.round(yTop + hgt * 0.5), best = Infinity;
+  for (let y = a; y <= b; y++) if (half[y] < best) { best = half[y]; splitY = y; }
+  const bodyW = Math.max(4, span * 0.14);
+
+  // cut the parts
+  const part = (test) => {
+    const c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'), img = g.createImageData(S, S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++)
+      if (on(x, y) && test(x, y)) img.data[(y * S + x) * 4 + 3] = 255;
+    g.putImageData(img, 0, 0); return c;
+  };
+  const parts = {
+    LF: part((x, y) => x <= R && y < splitY), LH: part((x, y) => x <= R && y >= splitY),
+    RF: part((x, y) => x >= R && y < splitY), RH: part((x, y) => x >= R && y >= splitY),
+    body: part((x) => Math.abs(x - R) <= bodyW / 2)
+  };
+  // wing tips (farthest point from the hinge) for drawing the skeleton
+  const tip = (side, fore) => {
+    const hy = fore ? splitY - hgt * 0.12 : splitY + hgt * 0.06;
+    let bx = R, by = hy, bd = -1;
+    for (let y = fore ? yTop : splitY; y < (fore ? splitY : yBot + 1); y++)
+      for (let x = 0; x < S; x++) if (on(x, y) && (side < 0 ? x < R : x > R)) {
+        const dd = (x - R) ** 2 + (y - hy) ** 2; if (dd > bd) { bd = dd; bx = x; by = y; }
+      }
+    return { hx: R, hy, tx: bx, ty: by };
+  };
+  return { R, S, parts, splitY, yTop, yBot, bodyW, span, theta: o.theta,
+           bones: { LF: tip(-1, true), LH: tip(-1, false), RF: tip(1, true), RH: tip(1, false) } };
+}
+
+// pose: wing angles in degrees (0 = flat open, 90 = straight up = invisible edge-on), bob in px
+function drawRig(g, rig, pose) {
+  const { R, parts } = rig;
+  g.save();
+  g.translate(-R, -R + pose.bob);
+  for (const k of ['LH', 'RH', 'LF', 'RF']) {
+    const sx = Math.max(0.04, Math.cos(pose[k] * Math.PI / 180));   // shadow of a raised wing = narrower
+    g.save(); g.translate(R, 0); g.scale(sx, 1); g.translate(-R, 0);
+    g.drawImage(parts[k], 0, 0); g.restore();
+  }
+  g.drawImage(parts.body, 0, 0);
+  g.restore();
+}
+function drawSkeleton(g, rig, pose) {
+  const { R } = rig;
+  g.save(); g.translate(-R, -R + pose.bob);
+  g.lineWidth = 2; g.strokeStyle = '#e0218a'; g.fillStyle = '#e0218a';
+  g.beginPath(); g.moveTo(R, rig.yTop); g.lineTo(R, rig.yBot); g.stroke();           // spine
+  g.setLineDash([5, 5]); g.strokeStyle = '#2a7de1';
+  g.beginPath(); g.moveTo(R - rig.span, rig.splitY); g.lineTo(R + rig.span, rig.splitY); g.stroke();  // fore/hind cut
+  g.setLineDash([]);
+  const cols = { LF: '#ff8a00', RF: '#ff8a00', LH: '#1aa36b', RH: '#1aa36b' };
+  for (const [k, bn] of Object.entries(rig.bones)) {
+    const sx = Math.max(0.04, Math.cos(pose[k] * Math.PI / 180));
+    const tx = R + (bn.tx - R) * sx;
+    g.strokeStyle = g.fillStyle = cols[k];
+    g.beginPath(); g.moveTo(bn.hx, bn.hy); g.lineTo(tx, bn.ty); g.stroke();
+    g.beginPath(); g.arc(tx, bn.ty, 4, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(bn.hx, bn.hy, 5, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+// ===========================================================================
+// WINGBEAT: turns time into a pose
+// ===========================================================================
+const P = { freq: 6, up: 75, down: -15, downRatio: 0.4, lag: 0.12, bob: 8, turn: 0 };
+const ease = (t) => t * t * (3 - 2 * t);
+// one wingbeat: fast downstroke (top -> bottom) then slower upstroke; returns 1 = wings up, 0 = wings down
+function stroke(p) {
+  p = ((p % 1) + 1) % 1;
+  return p < P.downRatio ? 1 - ease(p / P.downRatio) : ease((p - P.downRatio) / (1 - P.downRatio));
+}
+const st = { mode: 'auto', sub: 'fly', subT: 2.5, phase: 0, t: 0, glideA: 5, rest: { a: 0, target: 0, hold: 0 } };
+const lerp = (a, b, k) => a + (b - a) * k;
+function updatePose(dt) {
+  st.t += dt;
+  let mode = st.mode;
+  if (mode === 'auto') {                           // fly for a while, glide for a moment, repeat
+    st.subT -= dt;
+    if (st.subT <= 0) { st.sub = st.sub === 'fly' ? 'glide' : 'fly'; st.subT = st.sub === 'fly' ? 2 + Math.random() * 2.5 : 0.6 + Math.random() * 0.8; }
+    mode = st.sub;
+  }
+  const side = (k) => 1 + (k[0] === 'L' ? 1 : -1) * P.turn * 0.35;   // turning: outer wing beats wider
+  const pose = { bob: 0 };
+  if (mode === 'fly') {
+    st.phase += dt * P.freq;
+    for (const k of ['LF', 'RF', 'LH', 'RH']) {
+      const w = stroke(st.phase - (k[1] === 'H' ? P.lag : 0));
+      pose[k] = P.down + (P.up - P.down) * w * side(k);
+    }
+    pose.bob = -P.bob * (1 - stroke(st.phase));      // body lifts on the downstroke
+    st.glideA = pose.LF;
+  } else if (mode === 'glide') {                    // wings held almost flat, tiny flutter
+    st.glideA = lerp(st.glideA, 4, Math.min(1, dt * 8));
+    const f = Math.sin(st.t * 9) * 3;
+    for (const k of ['LF', 'RF', 'LH', 'RH']) pose[k] = (st.glideA + f) * side(k);
+    pose.bob = Math.sin(st.t * 2) * 2;
+  } else {                                          // resting: slow open / close with pauses
+    const r = st.rest;
+    if (r.hold > 0) r.hold -= dt;
+    else {
+      r.a = lerp(r.a, r.target, Math.min(1, dt * 1.6));
+      if (Math.abs(r.a - r.target) < 1) { r.target = r.target > 30 ? 0 : 55 + Math.random() * 25; r.hold = Math.random() < 0.4 ? 1 + Math.random() * 2 : 0.2; }
+    }
+    for (const k of ['LF', 'RF']) pose[k] = r.a;
+    for (const k of ['LH', 'RH']) pose[k] = r.a * 0.85;
+    pose.bob = 0;
+  }
+  return pose;
+}
+
+// ===========================================================================
+// TEST PAGE
+// ===========================================================================
+const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
+const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
+let rig = null, showSkel = false;
+function resize() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  canvas.width = layer.width = Math.max(1, r.width | 0);
+  canvas.height = layer.height = Math.max(1, r.height | 0);
+}
+window.addEventListener('resize', resize);
+
+function defaultShape() {
+  const c = document.createElement('canvas'); c.width = 420; c.height = 360;
+  const g = c.getContext('2d'); g.translate(210, 170); g.fillStyle = '#000';
+  for (const s of [-1, 1]) {
+    g.beginPath(); g.moveTo(0, -20);
+    g.bezierCurveTo(s * 60, -140, s * 200, -150, s * 185, -70);
+    g.bezierCurveTo(s * 175, -20, s * 90, 0, 0, 5); g.fill();       // forewing
+    g.beginPath(); g.moveTo(0, 0);
+    g.bezierCurveTo(s * 120, 10, s * 150, 80, s * 95, 130);
+    g.bezierCurveTo(s * 60, 160, s * 15, 110, 0, 60); g.fill();     // hindwing
+    g.lineWidth = 3; g.beginPath(); g.moveTo(s * 3, -60); g.quadraticCurveTo(s * 18, -110, s * 34, -118); g.stroke();   // antenna
+  }
+  g.beginPath(); g.ellipse(0, 10, 8, 80, 0, 0, Math.PI * 2); g.fill();   // body
+  return c;
+}
+// photo or PNG -> black silhouette (dark pixels or opaque pixels of a transparent PNG)
+function silhouetteFromImage(img) {
+  const s = Math.min(1, 500 / Math.max(img.width, img.height));
+  const w = Math.round(img.width * s), h = Math.round(img.height * s);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h);
+  const im = g.getImageData(0, 0, w, h), d = im.data;
+  let transparent = false;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 200) { transparent = true; break; }
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  const thr = (sum / (d.length / 4)) * 0.75;           // darker than 75% of the average brightness
+  for (let i = 0; i < d.length; i += 4) {
+    const dark = transparent ? d[i + 3] > 128 : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < thr;
+    d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = dark ? 255 : 0;
+  }
+  g.putImageData(im, 0, 0); return c;
+}
+function useShape(c) { const r = buildRig(c); if (r) rig = r; }
+
+// controls
+const SL = [['freq', 'Wingbeats per second', 2, 12, 0.5], ['up', 'Wing up angle', 30, 89, 1], ['down', 'Wing down angle', -40, 20, 1],
+            ['downRatio', 'Downstroke share', 0.2, 0.7, 0.05], ['lag', 'Hindwing delay', 0, 0.3, 0.01],
+            ['bob', 'Body lift', 0, 25, 1], ['turn', 'Turn (left ‹ › right)', -1, 1, 0.05]];
+document.getElementById('sliders').innerHTML = SL.map(([k, l, a, b, s]) =>
+  `<label><span>${l}</span><span id="v_${k}">${P[k]}</span></label><input type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${P[k]}">`).join('');
+document.querySelectorAll('#sliders input').forEach(i => i.addEventListener('input', () => {
+  P[i.dataset.k] = parseFloat(i.value); document.getElementById('v_' + i.dataset.k).textContent = i.value;
+}));
+const MODES = [['auto', 'Fly + glide'], ['fly', 'Fly'], ['glide', 'Glide'], ['rest', 'Rest']];
+const modesEl = document.getElementById('modes');
+function renderModes() { modesEl.innerHTML = MODES.map(([k, l]) => `<button data-m="${k}" class="${st.mode === k ? 'on' : ''}">${l}</button>`).join(''); }
+modesEl.addEventListener('click', e => { const m = e.target.dataset.m; if (m) { st.mode = m; renderModes(); } });
+renderModes();
+const skelBox = document.getElementById('skel');
+skelBox.addEventListener('change', () => { showSkel = skelBox.checked; });
+window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 's') { showSkel = !showSkel; skelBox.checked = showSkel; } });
+document.getElementById('reset').onclick = () => useShape(defaultShape());
+const loadFile = (f) => { if (!f) return; const img = new Image(); img.onload = () => useShape(silhouetteFromImage(img)); img.src = URL.createObjectURL(f); };
+document.getElementById('file').addEventListener('change', e => loadFile(e.target.files[0]));
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const pose = updatePose(dt);
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#ebebeb'; ctx.fillRect(0, 0, W, H);
+  if (rig) {
+    const scale = Math.min(1.4, (Math.min(W, H) * 0.42) / rig.R);
+    // draw opaque into a layer, then composite once, so overlapping parts don't get darker
+    lctx.clearRect(0, 0, W, H);
+    lctx.save(); lctx.translate(W / 2, H / 2); lctx.scale(scale, scale); drawRig(lctx, rig, pose); lctx.restore();
+    ctx.save(); ctx.globalAlpha = 0.6; ctx.filter = 'blur(2px)'; ctx.drawImage(layer, 0, 0); ctx.restore();
+    if (showSkel) { ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(scale, scale); drawSkeleton(ctx, rig, pose); ctx.restore(); }
+  }
+  requestAnimationFrame(frame);
+}
+resize();
+useShape(defaultShape());
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

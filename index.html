@@ -80,7 +80,7 @@ const DEFAULTS = {
   holdSeconds: 5,          // step 1: how long the butterfly shadow must be seen
   shadowAlpha: 0.6, softness: 3, bg: 235,
   butterflyScale: 1.0, flySpeed: 380,
-  frameStaySeconds: 3,     // minimum time at the frame before a hand can call it back
+  frameStaySeconds: 20,     // minimum time at the frame before a hand can call it back
   handLostSeconds: 0.5,    // step 7: hand shadow must be gone this long before fading starts
   fadeSeconds: 1.5, cooldownSeconds: 1.5,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
@@ -97,7 +97,7 @@ const SLIDERS = [
   ['minHand', 'Min hand shadow', 40, 2400, 1], ['holdSeconds', 'Detect time (s)', 1, 10, 0.5],
   ['shadowAlpha', 'Butterfly darkness', 0.1, 1, 0.01], ['softness', 'Butterfly blur', 0, 12, 0.5],
   ['bg', 'Background light', 0, 255, 1], ['butterflyScale', 'Butterfly scale', 0.3, 2.5, 0.05],
-  ['farSize', 'Butterfly size at the frame', 0.03, 0.5, 0.01], ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
+  ['farSize', 'Butterfly size at the frame', 0.03, 0.5, 0.01], ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 60, 1],
   ['handLostSeconds', 'Hand lost delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5],
   ['cooldownSeconds', 'Cooldown (s)', 0, 15, 0.5],
   ['presetSize', 'Preset butterfly size', 0.04, 0.4, 0.01],
@@ -107,6 +107,7 @@ function load(key, fallback) { try { const v = localStorage.getItem(key); return
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 if (!cfg.personV3) { cfg.showPerson = true; cfg.projectFrame = true; cfg.personV3 = true; save('sb3_cfg', cfg); }   // one-time: frame with a half-length person by default
+if (!cfg.stayV2) { cfg.frameStaySeconds = DEFAULTS.frameStaySeconds; cfg.stayV2 = true; save('sb3_cfg', cfg); }   // one-time: rests 20 s on the person's hand
 if (!cfg.fadeV2) { cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.fadeV2 = true; save('sb3_cfg', cfg); }   // one-time: gone within 2 s after the hand leaves
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
@@ -675,7 +676,6 @@ function updateButterfly(dt, now) {
       restFlap(dt);
       B.y -= dt * 8;
       B.alpha -= dt / cfg.fadeSeconds;
-      if (hasHand && B.alpha > 0.3) { legTo(...handPerch()); setMode('toHand', now); break; }
       if (B.alpha <= 0) { B = { active: false }; cooldownUntil = now + cfg.cooldownSeconds * 1000; }
       break;
     }

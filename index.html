@@ -542,7 +542,7 @@ function spawn(blob, now) {
 }
 function perchPoint() {
   const Hq = frameQuad ? quadH() : null;
-  if (Hq && cfg.showPerson && PS.arm) { const Hp = personH(); if (Hp) return figToScreen(Hp, fingerPerch(PS.arm)); }
+  if (Hq && cfg.showPerson && PS.arm) { const Hp = personH(); if (Hp) return figToScreen(Hp, PERSON.hand()); }
   if (Hq && perchUV) return applyH(Hq, perchUV[0], perchUV[1]);
   if (Hq) return applyH(Hq, 0.75, 0.4);
   return [W * 0.2, H * 0.25];
@@ -664,10 +664,18 @@ function drawButterfly(g) {
 }
 
 // ---------------------------------------------------------------------------
-// The distant person: a crisp black figure projection-mapped into the photo frame.
-// Figure space is FH = 800 tall; its width follows the frame's shape so nothing is stretched.
+// The distant person: a crisp black full-body figure, projection-mapped into the area set with F.
+// Figure space is FH tall; its width follows the area's shape so nothing is stretched.
+//
+// PERSON INTERFACE. The rest of the program only talks to the person through PERSON:
+//   PERSON.size()     -> [width, height] of the person canvas ("person space")
+//   PERSON.update(dt) -> animate (reads the butterfly state B to react)
+//   PERSON.draw()     -> returns a canvas in person space: the person in black on transparent
+//   PERSON.hand()     -> [x, y] in person space where the butterfly lands
+// To use a 3D person later (e.g. a three.js scene rendered to an offscreen canvas, or a video
+// cut-out), write an object with these four members and set PERSON to it. See person3D below.
 // ---------------------------------------------------------------------------
-const FH = 800;
+const FH = 1420;
 const fig = document.createElement('canvas'), fgx = fig.getContext('2d');
 fig.width = 600; fig.height = FH;
 const personLayer = document.createElement('canvas'), plx = personLayer.getContext('2d');
@@ -675,9 +683,9 @@ const add = (a, b) => [a[0] + b[0], a[1] + b[1]], sub = (a, b) => [a[0] - b[0], 
 const mul = (a, k) => [a[0] * k, a[1] * k], norm = (a) => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
 const lerp2 = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
 const UPPER = 150, FORE = 138;
-const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 0 };
+const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 0, idleT: 3 };
 // person drawn in a 600-wide box, shifted by ox inside the figure canvas
-const SH_R = [410, 418], SH_L = [190, 418], REST = [430, 780], REACH = [492, 250];
+const SH_R = [410, 418], SH_L = [190, 418], REST = [430, 780], REACH = [548, 300];
 const quadPx = () => frameQuad.map(q => [q[0] * W, q[1] * H]);
 function quadH() { return homography(SCREEN_CORNERS, quadPx()); }
 // a projected frame: dark moulding, white mat; the person stands on the mat
@@ -704,7 +712,7 @@ function drawProjectedFrame() {
   const pr = insetQuad(Hq, k.mu * 0.92, k.mv * 0.92);          // edge of the print on the mat
   ctx.beginPath(); pr.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke(); ctx.restore();
 }
-const figToScreen = (Hq, p) => applyH(Hq, p[0] / fig.width, p[1] / FH);
+const figToScreen = (Hq, p) => { const [fw, fh] = PERSON.size(); return applyH(Hq, p[0] / fw, p[1] / fh); };
 function fitFigureToFrame() {
   const q = personQuadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const aspect = ((d(q[0], q[1]) + d(q[3], q[2])) / 2) / Math.max(1, (d(q[0], q[3]) + d(q[1], q[2])) / 2);
@@ -730,6 +738,8 @@ function updatePerson(dt) {
   const at = B.active && B.mode === 'atFrame';
   if (PS.wasAt && !at) PS.wave = 2.6;          // the butterfly just left: wave goodbye
   PS.wasAt = at;
+  // no butterfly around: wave hello every few seconds, inviting one over
+  if (!B.active && PS.wave <= 0 && (PS.idleT -= dt) <= 0) { PS.wave = 2.2; PS.idleT = 5 + Math.random() * 5; }
   let near = false;
   if (B.active && B.mode === 'toFrame') { const [px, py] = perchPoint(); near = Math.hypot(B.x - px, B.y - py) < Math.max(W, H) * 0.45; }
   const want = near || at || PS.wave > 0;
@@ -747,9 +757,15 @@ function drawFigure() {
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, FH);
   g.translate(PS.ox, 0);
   g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
-  g.save(); g.translate(300, FH); g.scale(1, 1 + 0.008 * Math.sin(PS.t * 1.6)); g.translate(-300, -FH);
-  g.beginPath(); g.moveTo(145, FH); g.lineTo(148, 478);
-  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 452, 478); g.lineTo(455, FH); g.closePath(); g.fill();
+  // legs and feet
+  g.lineWidth = 112; g.beginPath(); g.moveTo(236, 900); g.lineTo(228, 1338); g.stroke();
+  g.beginPath(); g.moveTo(364, 900); g.lineTo(372, 1338); g.stroke();
+  g.beginPath(); g.ellipse(212, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(388, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
+  // torso (breathing = tiny swell from the waist)
+  g.save(); g.translate(300, 930); g.scale(1, 1 + 0.008 * Math.sin(PS.t * 1.6)); g.translate(-300, -930);
+  g.beginPath(); g.moveTo(170, 930); g.lineTo(150, 478);
+  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 450, 478); g.lineTo(430, 930); g.closePath(); g.fill();
   g.fillRect(272, 300, 56, 110);
   g.restore();
   g.save(); g.translate(300, 330); g.rotate(PS.headTilt); g.translate(-300, -330);
@@ -805,13 +821,32 @@ function drawCameraUnderlay() {
   const Hc = homography(SCREEN_CORNERS, quad); if (!Hc) return;
   ctx.save(); ctx.globalAlpha = 0.9; drawWarped(ctx, proc, Hc, 16); ctx.restore();
 }
+// the 2D silhouette person
+const person2D = {
+  size: () => [fig.width, FH],
+  update: (dt) => updatePerson(dt),
+  draw: () => { fitFigureToFrame(); drawFigure(); return fig; },
+  hand: () => fingerPerch(PS.arm)
+};
+// Placeholder for a 3D person. Fill in and set PERSON = person3D to switch.
+//   - render a three.js scene (camera fixed, person rigged) into person3D.canvas each frame
+//   - drive the arm from the same story as person2D (PS.reach, PS.wave are already computed in updatePerson)
+//   - hand(): project the fingertip bone to canvas pixels
+const person3D = {
+  canvas: null,
+  size: () => [person3D.canvas ? person3D.canvas.width : 1, person3D.canvas ? person3D.canvas.height : 1],
+  update: (dt) => updatePerson(dt),
+  draw: () => person3D.canvas,
+  hand: () => [0, 0]
+};
+let PERSON = person2D;
 function drawPerson() {
   if (!frameQuad || !cfg.showPerson) return;
   const Hq = personH(); if (!Hq) return;
   if (personLayer.width !== W || personLayer.height !== H) { personLayer.width = W; personLayer.height = H; }
-  fitFigureToFrame(); drawFigure();
+  const img = PERSON.draw(); if (!img) return;
   plx.clearRect(0, 0, W, H);
-  drawWarped(plx, fig, Hq);
+  drawWarped(plx, img, Hq);
   ctx.save(); ctx.globalAlpha = cfg.personAlpha; ctx.drawImage(personLayer, 0, 0); ctx.restore();
 }
 
@@ -976,7 +1011,7 @@ function frame(now) {
     flyComp = fly;
   } else { handComp = null; flyComp = null; }
   applyTestHand(now);
-  updatePerson(dt);
+  PERSON.update(dt);
 
   // Step 1: a floating shadow (the paper butterfly) must be seen for holdSeconds
   if (!B.active && mode === 'run' && now > cooldownUntil) {

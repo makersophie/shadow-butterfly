@@ -35,7 +35,7 @@
       a shadow that reaches in from the edge (your hand and arm) calls it back.</div>
     <div style="margin-top:10px">Drag this window to the projector, keep the wall empty for two seconds after pressing Start (the program memorises the empty wall).</div>
     <div style="margin-top:10px">
-      Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> mark the photo frame and the perch point,
+      Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> drag the four corners onto the photo frame, Shift+click the drawn person's hand where the butterfly lands, <code>P</code> project a person into the frame instead,
       <code>B</code> memorise the empty wall again, <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
     </div>
     <div style="margin-top:8px">
@@ -45,7 +45,7 @@
       hold <code>V</code> to outline the detected shadows (green = butterfly, light blue = hand).
     </div>
     <div style="margin-top:8px">
-      Testing: <code>Space</code> spawn a butterfly, <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
+      Testing: <code>Space</code> spawn a butterfly, <code>T</code> mouse test mode (hold the mouse button = your hand), <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
     </div>
     <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
@@ -79,6 +79,9 @@ const DEFAULTS = {
   frameStaySeconds: 3,     // minimum time at the frame before a hand can call it back
   handLostSeconds: 0.8,    // step 7: hand shadow must be gone this long before fading starts
   fadeSeconds: 3.5, cooldownSeconds: 4,
+  showPerson: false,       // project a person into the frame (P), or land on a person already drawn there
+  personAlpha: 0.85,       // darkness of the person in the frame
+  personX: 0.72,           // where the person stands inside the frame (0 = left, 1 = right)
   mirror: true, cameraId: ''
 };
 const SLIDERS = [
@@ -88,14 +91,17 @@ const SLIDERS = [
   ['bg', 'Background light', 0, 255, 1], ['butterflyScale', 'Butterfly scale', 0.3, 2.5, 0.05],
   ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Min stay at frame (s)', 0, 10, 0.5],
   ['handLostSeconds', 'Hand lost delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5],
-  ['cooldownSeconds', 'Cooldown (s)', 0, 15, 0.5]
+  ['cooldownSeconds', 'Cooldown (s)', 0, 15, 0.5],
+  ['personAlpha', 'Person darkness', 0.2, 1, 0.05], ['personX', 'Person position in frame', 0, 1, 0.01]
 ];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
-let frameRect = load('sb_frame', null); // {x,y,w,h} normalised screen coords
-let perch = load('sb_perch', null);     // {x,y} normalised screen coords
+let frameQuad = load('sb_frameQuad', null);   // [[x,y] x4] normalised screen coords: TL, TR, BR, BL of the photo frame
+let perchUV = load('sb_perchUV', null);       // [u,v] inside the frame (0..1): the drawn person's hand
+{ const old = load('sb_frame', null);
+  if (!frameQuad && old) frameQuad = [[old.x, old.y], [old.x + old.w, old.y], [old.x + old.w, old.y + old.h], [old.x, old.y + old.h]]; }
 
 // ---------------------------------------------------------------------------
 // Homography (camera <-> projector), all in normalised 0..1 coordinates
@@ -159,15 +165,24 @@ function rebuildSampling() {
   ref = new Float32Array(n); refAcc = new Float32Array(n);
   raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
   eroded = new Uint8Array(n); tmp = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
-  const pad = 0.015;
+  // the frame grown by 12% around its centre: nothing in or right around it counts as a shadow
+  const fq = frameQuad ? (() => { const c = frameQuad.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
+    return frameQuad.map(q => [c[0] + (q[0] - c[0]) * 1.12, c[1] + (q[1] - c[1]) * 1.12]); })() : null;
   for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
     const i = gy * GW + gx, sx = (gx + 0.5) / GW, sy = (gy + 0.5) / GH;
     const [cx, cy] = applyH(s2c, sx, sy);
     sampleIdx[i] = (cx >= 0 && cx < 1 && cy >= 0 && cy < 1) ? (Math.floor(cy * PH) * PW + Math.floor(cx * PW)) * 4 : -1;
-    if (frameRect && sx > frameRect.x - pad && sx < frameRect.x + frameRect.w + pad &&
-        sy > frameRect.y - pad && sy < frameRect.y + frameRect.h + pad) exclude[i] = 1;
+    if (fq && inPoly(fq, sx, sy)) exclude[i] = 1;
   }
   refReady = false;
+}
+function inPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 // Learn what the empty, lit wall looks like (after a short delay so the projection has settled)
 function memoriseWall(delayMs = 300) {
@@ -403,8 +418,10 @@ function spawn(blob, now) {
   holdStart = 0; holdProgress = 0;
 }
 function perchPoint() {
-  if (perch) return [perch.x * W, perch.y * H];
-  if (frameRect) return [(frameRect.x + frameRect.w * 0.95) * W, (frameRect.y + frameRect.h * 0.35) * H];
+  const Hq = frameQuad ? quadH() : null;
+  if (Hq && cfg.showPerson && PS.arm) return figToScreen(Hq, fingerPerch(PS.arm));
+  if (Hq && perchUV) return applyH(Hq, perchUV[0], perchUV[1]);
+  if (Hq) return applyH(Hq, 0.75, 0.4);
   return [W * 0.2, H * 0.25];
 }
 function angleLerp(a, b, k) { let d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * k; }
@@ -447,7 +464,8 @@ function updateButterfly(dt, now) {
       const [px, py] = perchPoint();
       B.x += (px + Math.sin(B.t * 0.8) * 5 - B.x) * Math.min(1, dt * 3);
       B.y += (py + Math.sin(B.t * 1.1) * 3 - B.y) * Math.min(1, dt * 3);
-      B.rot = angleLerp(B.rot, -0.35 + Math.sin(B.t * 0.5) * 0.15, Math.min(1, dt * 2));
+      const fu = cfg.showPerson && PS.arm ? sub(PS.arm.hand, PS.arm.elbow) : [0, -1];
+      B.rot = angleLerp(B.rot, Math.atan2(fu[1], fu[0]) + Math.PI / 2 + Math.sin(B.t * 0.5) * 0.1, Math.min(1, dt * 3));
       if (hasHand && since > cfg.frameStaySeconds) { B.vx = 0; B.vy = -cfg.flySpeed * 0.5; setMode('toHand', now); }
       break;
     }
@@ -489,6 +507,145 @@ function drawButterfly(g) {
 }
 
 // ---------------------------------------------------------------------------
+// The distant person: a crisp black figure projection-mapped into the photo frame.
+// Figure space is FH = 800 tall; its width follows the frame's shape so nothing is stretched.
+// ---------------------------------------------------------------------------
+const FH = 800;
+const fig = document.createElement('canvas'), fgx = fig.getContext('2d');
+fig.width = 600; fig.height = FH;
+const personLayer = document.createElement('canvas'), plx = personLayer.getContext('2d');
+const add = (a, b) => [a[0] + b[0], a[1] + b[1]], sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const mul = (a, k) => [a[0] * k, a[1] * k], norm = (a) => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
+const lerp2 = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+const UPPER = 150, FORE = 138;
+const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 0 };
+// person drawn in a 600-wide box, shifted by ox inside the figure canvas
+const SH_R = [410, 418], SH_L = [190, 418], REST = [430, 780], REACH = [492, 250];
+const quadPx = () => frameQuad.map(q => [q[0] * W, q[1] * H]);
+function quadH() { return homography(SCREEN_CORNERS, quadPx()); }
+const figToScreen = (Hq, p) => applyH(Hq, p[0] / fig.width, p[1] / FH);
+function fitFigureToFrame() {
+  const q = quadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const aspect = ((d(q[0], q[1]) + d(q[3], q[2])) / 2) / Math.max(1, (d(q[0], q[3]) + d(q[1], q[2])) / 2);
+  const fw = Math.max(200, Math.round(FH * aspect));
+  if (Math.abs(fw - fig.width) > 4) fig.width = fw;
+  PS.ox = fig.width > 600 ? Math.min(fig.width - 600, Math.max(0, fig.width * cfg.personX - 300)) : (fig.width - 600) / 2;
+}
+function ik(S, T) {   // two-bone arm: shoulder -> elbow -> hand, elbow bending down
+  const dx = T[0] - S[0], dy = T[1] - S[1];
+  const dd = Math.min(UPPER + FORE - 0.5, Math.max(Math.abs(UPPER - FORE) + 1, Math.hypot(dx, dy)));
+  const base = Math.atan2(dy, dx), A = Math.acos((UPPER * UPPER + dd * dd - FORE * FORE) / (2 * UPPER * dd));
+  return { elbow: [S[0] + UPPER * Math.cos(base + A), S[1] + UPPER * Math.sin(base + A)],
+           hand: [S[0] + dd * Math.cos(base), S[1] + dd * Math.sin(base)] };
+}
+function fingerPerch(arm) {   // on top of the fingers, in figure-canvas coordinates
+  const u = norm(sub(arm.hand, arm.elbow));
+  let up = [u[1], -u[0]]; if (up[1] > 0) up = mul(up, -1);
+  const p = add(add(arm.hand, mul(u, 62)), mul(up, 20));
+  return [p[0] + PS.ox, p[1]];
+}
+function updatePerson(dt) {
+  PS.t += dt;
+  const at = B.active && B.mode === 'atFrame';
+  if (PS.wasAt && !at) PS.wave = 2.6;          // the butterfly just left: wave goodbye
+  PS.wasAt = at;
+  let near = false;
+  if (B.active && B.mode === 'toFrame') { const [px, py] = perchPoint(); near = Math.hypot(B.x - px, B.y - py) < Math.max(W, H) * 0.45; }
+  const want = near || at || PS.wave > 0;
+  PS.reach += ((want ? 1 : 0) - PS.reach) * Math.min(1, dt * (want ? 1.6 : 0.9));
+  if (PS.wave > 0) PS.wave -= dt;
+  PS.headTilt += ((want ? 0.13 : 0) + Math.sin(PS.t * 0.8) * 0.02 - PS.headTilt) * Math.min(1, dt * 2);
+  const k = PS.reach * PS.reach * (3 - 2 * PS.reach);
+  let target = lerp2(REST, REACH, k);
+  if (PS.wave > 0) target = add(target, [Math.sin(PS.t * 9) * 34 * Math.min(1, PS.wave), 0]);
+  target = add(target, [Math.sin(PS.t * 1.3) * 3, Math.sin(PS.t * 1.1) * 2]);
+  PS.arm = ik(SH_R, target);
+}
+function drawFigure() {
+  const g = fgx;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, FH);
+  g.translate(PS.ox, 0);
+  g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
+  g.save(); g.translate(300, FH); g.scale(1, 1 + 0.008 * Math.sin(PS.t * 1.6)); g.translate(-300, -FH);
+  g.beginPath(); g.moveTo(145, FH); g.lineTo(148, 478);
+  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 452, 478); g.lineTo(455, FH); g.closePath(); g.fill();
+  g.fillRect(272, 300, 56, 110);
+  g.restore();
+  g.save(); g.translate(300, 330); g.rotate(PS.headTilt); g.translate(-300, -330);
+  g.beginPath(); g.ellipse(300, 250, 76, 94, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(298, 212, 90, 78, 0, Math.PI, Math.PI * 2.02); g.fill();
+  g.beginPath(); g.ellipse(232, 262, 26, 64, 0.15, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(370, 262, 24, 60, -0.15, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.lineWidth = 50; g.beginPath(); g.moveTo(...SH_L); g.lineTo(168, 600); g.stroke();
+  g.lineWidth = 44; g.beginPath(); g.moveTo(168, 600); g.lineTo(176, 790); g.stroke();
+  const arm = PS.arm;
+  g.lineWidth = 50; g.beginPath(); g.moveTo(...SH_R); g.lineTo(...arm.elbow); g.stroke();
+  g.lineWidth = 42; g.beginPath(); g.moveTo(...arm.elbow); g.lineTo(...arm.hand); g.stroke();
+  const u = norm(sub(arm.hand, arm.elbow)), side = [-u[1], u[0]], ang = Math.atan2(u[1], u[0]);
+  g.beginPath(); g.ellipse(...add(arm.hand, mul(u, 16)), 36, 30, ang, 0, Math.PI * 2); g.fill();
+  [[-21, 0.12, 54], [-7, 0.04, 64], [7, -0.04, 61], [21, -0.12, 50]].forEach(([o, spread, len]) => {
+    const st = add(add(arm.hand, mul(u, 30)), mul(side, o)), dir = [Math.cos(ang + spread), Math.sin(ang + spread)];
+    g.lineWidth = 15; g.beginPath(); g.moveTo(...st); g.lineTo(...add(st, mul(dir, len))); g.stroke();
+  });
+  const td = [Math.cos(ang - 1.0), Math.sin(ang - 1.0)], ts = add(arm.hand, mul(side, -24));
+  g.lineWidth = 17; g.beginPath(); g.moveTo(...ts); g.lineTo(...add(ts, mul(td, 44))); g.stroke();
+}
+// perspective warp: a grid of triangles, each drawn with an affine transform
+function drawTri(g, img, s0, s1, s2, d0, d1, d2) {
+  const cx = (d0[0] + d1[0] + d2[0]) / 3, cy = (d0[1] + d1[1] + d2[1]) / 3;
+  const grow = (p) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * 0.7, p[1] + dy / l * 0.7]; };
+  const e1x = s1[0] - s0[0], e1y = s1[1] - s0[1], e2x = s2[0] - s0[0], e2y = s2[1] - s0[1];
+  const f1x = d1[0] - d0[0], f1y = d1[1] - d0[1], f2x = d2[0] - d0[0], f2y = d2[1] - d0[1];
+  const det = e1x * e2y - e2x * e1y; if (Math.abs(det) < 1e-9) return;
+  const a = (f1x * e2y - f2x * e1y) / det, c = (f2x * e1x - f1x * e2x) / det;
+  const b = (f1y * e2y - f2y * e1y) / det, dd = (f2y * e1x - f1y * e2x) / det;
+  const e = d0[0] - a * s0[0] - c * s0[1], f = d0[1] - b * s0[0] - dd * s0[1];
+  const [p0, p1, p2] = [grow(d0), grow(d1), grow(d2)];
+  g.save(); g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath(); g.clip();
+  g.transform(a, b, c, dd, e, f); g.drawImage(img, 0, 0); g.restore();
+}
+function drawWarped(g, img, Hq, n = 12) {
+  const w = img.width, h = img.height, P = [];
+  for (let j = 0; j <= n; j++) { P.push([]); for (let i = 0; i <= n; i++) P[j].push(applyH(Hq, i / n, j / n)); }
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const x0 = i / n * w, x1 = (i + 1) / n * w, y0 = j / n * h, y1 = (j + 1) / n * h;
+    drawTri(g, img, [x0, y0], [x1, y0], [x1, y1], P[j][i], P[j][i + 1], P[j + 1][i + 1]);
+    drawTri(g, img, [x0, y0], [x1, y1], [x0, y1], P[j][i], P[j + 1][i + 1], P[j + 1][i]);
+  }
+}
+function drawPerson() {
+  if (!frameQuad || !cfg.showPerson) return;
+  const Hq = quadH(); if (!Hq) return;
+  if (personLayer.width !== W || personLayer.height !== H) { personLayer.width = W; personLayer.height = H; }
+  fitFigureToFrame(); drawFigure();
+  plx.clearRect(0, 0, W, H);
+  drawWarped(plx, fig, Hq);
+  ctx.save(); ctx.globalAlpha = cfg.personAlpha; ctx.drawImage(personLayer, 0, 0); ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Mouse test mode (T): hold the mouse button to act as a hand reaching in from the bottom edge
+// ---------------------------------------------------------------------------
+let testHand = false, mouseHeld = false;
+const mouse = { x: 0, y: 0 };
+function applyTestHand(now) {
+  if (!testHand || !mouseHeld || mode !== 'run') return;
+  tip = { x: mouse.x, y: mouse.y, rx: mouse.x + 60, ry: H + 40 };
+  handSeenAt = now;
+}
+function drawTestHand() {
+  if (!testHand || !mouseHeld || mode !== 'run') return;
+  const g = ctx;
+  g.save(); g.globalAlpha = cfg.shadowAlpha; g.strokeStyle = g.fillStyle = '#000'; g.lineCap = 'round';
+  g.lineWidth = 70; g.beginPath(); g.moveTo(mouse.x + 60, H + 60); g.lineTo(mouse.x + 8, mouse.y + 70); g.stroke();
+  g.beginPath(); g.ellipse(mouse.x + 6, mouse.y + 62, 38, 44, 0, 0, Math.PI * 2); g.fill();
+  g.lineWidth = 16;
+  for (const [dx, len] of [[-24, 44], [-8, 58], [8, 56], [24, 44]]) { g.beginPath(); g.moveTo(mouse.x + dx, mouse.y + 40); g.lineTo(mouse.x + dx * 1.2, mouse.y + 40 - len); g.stroke(); }
+  g.restore();
+}
+
+// ---------------------------------------------------------------------------
 // Setup modes: calibration (C) and photo frame (F)
 // ---------------------------------------------------------------------------
 let mode = 'run';          // 'run' | 'calib' | 'frame'
@@ -500,14 +657,22 @@ function setSetupMode(m) {
   document.body.classList.toggle('setup', m !== 'run');
   hint.style.display = m === 'run' ? 'none' : 'block';
   if (m === 'calib') hint.textContent = 'Calibrate: in the camera preview, click the projected red corners in order 1, 2, 3, 4. Esc cancels.';
-  if (m === 'frame') hint.textContent = 'Frame: drag a box over the photo frame, then click where the butterfly should perch. F or Esc when done.';
+  if (m === 'frame') { hint.textContent = 'Frame: drag the four blue corners onto the photo frame (drag inside to move it). Shift+click the hand the butterfly lands on. F or Esc when done.';
+    if (!frameQuad) frameQuad = [[0.36, 0.14], [0.62, 0.14], [0.62, 0.52], [0.36, 0.52]]; }
   if (m === 'run' && wasSetup && !refReady) memoriseWall(800);
 }
 function pipRect() {
   const w = Math.min(W * 0.5, H * 0.5 * PW / PH), h = w * PH / PW;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
-canvas.addEventListener('mousemove', e => { if (drag) { drag.x1 = e.clientX; drag.y1 = e.clientY; } });
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  if (drag && frameQuad) {
+    const nx = e.clientX / W, ny = e.clientY / H;
+    if (drag.corner >= 0) frameQuad[drag.corner] = [nx, ny];
+    else { const dx = nx - drag.lx, dy = ny - drag.ly; frameQuad = frameQuad.map(q => [q[0] + dx, q[1] + dy]); drag.lx = nx; drag.ly = ny; }
+  }
+});
 canvas.addEventListener('mousedown', e => {
   if (mode === 'calib') {
     const r = pipRect();
@@ -515,19 +680,17 @@ canvas.addEventListener('mousedown', e => {
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
     if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); setSetupMode('run'); memoriseWall(800); }
-  } else if (mode === 'frame') {
-    drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
-  }
+  } else if (mode === 'frame' && frameQuad && e.shiftKey) {
+    const inv = homography(quadPx(), SCREEN_CORNERS);
+    if (inv) { perchUV = applyH(inv, e.clientX, e.clientY); save('sb_perchUV', perchUV); }
+  } else if (mode === 'frame' && frameQuad) {
+    const q = quadPx(), corner = q.findIndex(p => Math.hypot(p[0] - e.clientX, p[1] - e.clientY) < 30);
+    if (corner >= 0 || inPoly(q, e.clientX, e.clientY)) drag = { corner, lx: e.clientX / W, ly: e.clientY / H };
+  } else if (mode === 'run' && testHand) mouseHeld = true;
 });
-canvas.addEventListener('mouseup', () => {
-  if (mode !== 'frame' || !drag) return;
-  const w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0);
-  if (w > 15 && h > 15) {
-    frameRect = { x: Math.min(drag.x0, drag.x1) / W, y: Math.min(drag.y0, drag.y1) / H, w: w / W, h: h / H };
-    save('sb_frame', frameRect); rebuildSampling(); memoriseWall(800);
-  } else {
-    perch = { x: drag.x0 / W, y: drag.y0 / H }; save('sb_perch', perch);
-  }
+window.addEventListener('mouseup', () => {
+  mouseHeld = false;
+  if (mode === 'frame' && drag) { save('sb_frameQuad', frameQuad); rebuildSampling(); memoriseWall(800); }
   drag = null;
 });
 
@@ -571,6 +734,8 @@ window.addEventListener('keydown', e => {
   else if (k === 'd') { debug = !debug; document.body.classList.toggle('debug', debug); }
   else if (k === ' ') { e.preventDefault(); spawn(lastFly, performance.now()); }
   else if (k === 'r') { B = { active: false }; holdStart = 0; cooldownUntil = 0; }
+  else if (k === 't') { testHand = !testHand; mouseHeld = false; }
+  else if (k === 'p') { cfg.showPerson = !cfg.showPerson; save('sb3_cfg', cfg); }
   else if (k === 'm') { cfg.mirror = !cfg.mirror; save('sb3_cfg', cfg); updateMapping(); }
   else if (k === 'enter') goFullscreen();
 });
@@ -612,6 +777,8 @@ function frame(now) {
     updateHand(hand, now);
     flyComp = fly;
   } else { handComp = null; flyComp = null; }
+  applyTestHand(now);
+  updatePerson(dt);
 
   // Step 1: a floating shadow (the paper butterfly) must be seen for holdSeconds
   if (!B.active && mode === 'run' && now > cooldownUntil) {
@@ -626,6 +793,8 @@ function frame(now) {
   const bg = cfg.bg | 0;
   ctx.fillStyle = `rgb(${bg},${bg},${bg})`;
   ctx.fillRect(0, 0, W, H);
+  if (mode !== 'calib') drawPerson();
+  drawTestHand();
   if (B.active) {
     lctx.clearRect(0, 0, W, H);
     drawButterfly(lctx);
@@ -682,14 +851,18 @@ function drawOverlay() {
     ctx.strokeStyle = '#0a0'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2); ctx.stroke();
   }
-  if (frameRect) {
+  if (frameQuad) {
+    const q = quadPx();
     ctx.strokeStyle = '#06f'; ctx.lineWidth = 3; ctx.setLineDash([8, 6]);
-    ctx.strokeRect(frameRect.x * W, frameRect.y * H, frameRect.w * W, frameRect.h * H); ctx.setLineDash([]);
+    ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+    if (mode === 'frame') q.forEach((p, i) => {
+      ctx.fillStyle = '#06f'; ctx.beginPath(); ctx.arc(p[0], p[1], 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.fillText(String(i + 1), p[0], p[1] + 4); ctx.textAlign = 'start';
+    });
   }
   const [px, py] = perchPoint();
   ctx.strokeStyle = '#06f'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.moveTo(px - 16, py); ctx.lineTo(px + 16, py); ctx.moveTo(px, py - 16); ctx.lineTo(px, py + 16); ctx.stroke();
-  if (drag) { ctx.strokeStyle = '#06f'; ctx.strokeRect(drag.x0, drag.y0, drag.x1 - drag.x0, drag.y1 - drag.y0); }
   ctx.fillStyle = '#000'; ctx.font = '16px system-ui';
   const msg = !refReady ? 'memorising the empty wall... keep it clear'
             : !B.active && holdProgress > 0 ? `butterfly ${(holdProgress * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds}s` : '';
@@ -715,7 +888,8 @@ document.getElementById('startBtn').onclick = async () => {
   const err = document.getElementById('startErr');
   try {
     goFullscreen();
-    await startCamera(cfg.cameraId).catch(() => startCamera(''));
+    try { await startCamera(cfg.cameraId).catch(() => startCamera('')); }
+    catch (camErr) { console.warn('No camera, running without shadow detection:', camErr); }
     document.getElementById('start').style.display = 'none';
     resize();
     memoriseWall(1500);

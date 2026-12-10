@@ -85,8 +85,8 @@ const DEFAULTS = {
   fadeSeconds: 3.5, cooldownSeconds: 1.5,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
   presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
-  showPerson: false,
-  projectFrame: false,     // draw a frame with a white mat at the frame corners (O)       // project a person into the frame (P), or land on a person already drawn there
+  showPerson: true,
+  projectFrame: true,     // draw a frame with a white mat at the frame corners (O)       // project a person into the frame (P), or land on a person already drawn there
   personAlpha: 0.85,       // darkness of the person in the frame
   personX: 0.72,           // where the person stands inside the frame (0 = left, 1 = right)
   mirror: true, cameraId: ''
@@ -105,6 +105,7 @@ const SLIDERS = [
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
+if (!cfg.personV3) { cfg.showPerson = true; cfg.projectFrame = true; cfg.personV3 = true; save('sb3_cfg', cfg); }   // one-time: frame with a half-length person by default
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 let frameQuad = load('sb_frameQuad', null);   // [[x,y] x4] normalised screen coords: TL, TR, BR, BL of the photo frame
@@ -679,9 +680,12 @@ function drawButterfly(g) {
 // To use a 3D person later (e.g. a three.js scene rendered to an offscreen canvas, or a video
 // cut-out), write an object with these four members and set PERSON to it. See person3D below.
 // ---------------------------------------------------------------------------
-const FH = 1420;
+const FH_FULL = 1420, FH_HALF = 820;
+// inside a projected frame the person is a half-length portrait; without a frame, full body
+const halfBody = () => cfg.projectFrame;
+const figH = () => halfBody() ? FH_HALF : FH_FULL;
 const fig = document.createElement('canvas'), fgx = fig.getContext('2d');
-fig.width = 600; fig.height = FH;
+fig.width = 600; fig.height = FH_FULL;
 const personLayer = document.createElement('canvas'), plx = personLayer.getContext('2d');
 const add = (a, b) => [a[0] + b[0], a[1] + b[1]], sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const mul = (a, k) => [a[0] * k, a[1] * k], norm = (a) => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
@@ -720,8 +724,9 @@ const figToScreen = (Hq, p) => { const [fw, fh] = PERSON.size(); return applyH(H
 function fitFigureToFrame() {
   const q = personQuadPx(), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const aspect = ((d(q[0], q[1]) + d(q[3], q[2])) / 2) / Math.max(1, (d(q[0], q[3]) + d(q[1], q[2])) / 2);
-  const fw = Math.max(200, Math.round(FH * aspect));
+  const fw = Math.max(200, Math.round(figH() * aspect));
   if (Math.abs(fw - fig.width) > 4) fig.width = fw;
+  if (fig.height !== figH()) fig.height = figH();
   PS.ox = fig.width > 600 ? Math.min(fig.width - 600, Math.max(0, fig.width * cfg.personX - 300)) : (fig.width - 600) / 2;
 }
 function ik(S, T) {   // two-bone arm: shoulder -> elbow -> hand, elbow bending down
@@ -758,18 +763,20 @@ function updatePerson(dt) {
 }
 function drawFigure() {
   const g = fgx;
-  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, FH);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, fig.height);
   g.translate(PS.ox, 0);
   g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
-  // legs and feet
-  g.lineWidth = 112; g.beginPath(); g.moveTo(236, 900); g.lineTo(228, 1338); g.stroke();
-  g.beginPath(); g.moveTo(364, 900); g.lineTo(372, 1338); g.stroke();
-  g.beginPath(); g.ellipse(212, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
-  g.beginPath(); g.ellipse(388, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
-  // torso (breathing = tiny swell from the waist)
-  g.save(); g.translate(300, 930); g.scale(1, 1 + 0.008 * Math.sin(PS.t * 1.6)); g.translate(-300, -930);
-  g.beginPath(); g.moveTo(170, 930); g.lineTo(150, 478);
-  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 450, 478); g.lineTo(430, 930); g.closePath(); g.fill();
+  const half = halfBody(), waist = half ? FH_HALF + 20 : 930;
+  if (!half) {   // legs and feet
+    g.lineWidth = 112; g.beginPath(); g.moveTo(236, 900); g.lineTo(228, 1338); g.stroke();
+    g.beginPath(); g.moveTo(364, 900); g.lineTo(372, 1338); g.stroke();
+    g.beginPath(); g.ellipse(212, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(388, 1372, 66, 24, 0, 0, Math.PI * 2); g.fill();
+  }
+  // torso (breathing = tiny swell from the bottom edge / waist)
+  g.save(); g.translate(300, waist); g.scale(1, 1 + 0.008 * Math.sin(PS.t * 1.6)); g.translate(-300, -waist);
+  g.beginPath(); g.moveTo(half ? 146 : 170, waist); g.lineTo(150, 478);
+  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 450, 478); g.lineTo(half ? 454 : 430, waist); g.closePath(); g.fill();
   g.fillRect(272, 300, 56, 110);
   g.restore();
   g.save(); g.translate(300, 330); g.rotate(PS.headTilt); g.translate(-300, -330);
@@ -827,7 +834,7 @@ function drawCameraUnderlay() {
 }
 // the 2D silhouette person
 const person2D = {
-  size: () => [fig.width, FH],
+  size: () => [fig.width, figH()],
   update: (dt) => updatePerson(dt),
   draw: () => { fitFigureToFrame(); drawFigure(); return fig; },
   hand: () => fingerPerch(PS.arm)

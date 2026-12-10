@@ -82,7 +82,7 @@ const DEFAULTS = {
   butterflyScale: 1.0, flySpeed: 380,
   frameStaySeconds: 3,     // minimum time at the frame before a hand can call it back
   handLostSeconds: 0.8,    // step 7: hand shadow must be gone this long before fading starts
-  fadeSeconds: 3.5, cooldownSeconds: 4,
+  fadeSeconds: 3.5, cooldownSeconds: 1.5,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
   presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
   showPerson: false,
@@ -105,6 +105,7 @@ const SLIDERS = [
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
+if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 let frameQuad = load('sb_frameQuad', null);   // [[x,y] x4] normalised screen coords: TL, TR, BR, BL of the photo frame
 let perchUV = load('sb_perchUV', null);       // [u,v] inside the frame (0..1): the drawn person's hand

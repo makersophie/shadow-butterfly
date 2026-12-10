@@ -36,7 +36,7 @@
     <div style="margin-top:10px">Drag this window to the projector, keep the wall empty for two seconds after pressing Start (the program memorises the empty wall).</div>
     <div style="margin-top:10px">
       Setup: <code>K</code> next camera, <code>C</code> calibrate camera to projector, <code>F</code> drag the four corners onto the photo frame, Shift+click the drawn person's hand where the butterfly lands, <code>P</code> project a person into the frame instead, <code>O</code> project the frame itself (dark frame + white mat),
-      <code>B</code> memorise the empty wall again, <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
+      <code>Q</code> square up the projection area (drag its corners), <code>B</code> memorise the empty wall again, <code>Enter</code> fullscreen, <code>Esc</code> leave a setup mode.
     </div>
     <div style="margin-top:8px">
       Tuning (nothing is shown on the projection; settings are saved):
@@ -149,7 +149,11 @@ function updateMapping() {
 // ---------------------------------------------------------------------------
 // Canvas, camera and the shadow grid (everything is measured in projector space)
 // ---------------------------------------------------------------------------
-const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
+// Everything is drawn on a virtual screen (ctx); present() then maps it onto the projection area
+// set with Q (keystone), so the lit area can be squared up on the wall. Outside it stays black.
+const canvas = document.getElementById('stage'), outCtx = canvas.getContext('2d');
+const virt = document.createElement('canvas'), ctx = virt.getContext('2d');
+let outQuad = load('sb_outQuad', null);   // [[x,y] x4] normalised display corners of the projection area
 const video = document.getElementById('video');
 const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
@@ -162,8 +166,8 @@ const REF_FRAMES = 10;
 let stream = null;
 
 function resize() {
-  W = canvas.width = layer.width = window.innerWidth;
-  H = canvas.height = layer.height = window.innerHeight;
+  W = canvas.width = virt.width = layer.width = window.innerWidth;
+  H = canvas.height = virt.height = layer.height = window.innerHeight;
   GH = Math.max(1, Math.round(GW * H / W));
   cellW = W / GW; cellH = H / GH;
   updateMapping();
@@ -874,7 +878,7 @@ function drawTestHand() {
 // ---------------------------------------------------------------------------
 // Setup modes: calibration (C) and photo frame (F)
 // ---------------------------------------------------------------------------
-let mode = 'run';          // 'run' | 'calib' | 'frame'
+let mode = 'run';          // 'run' | 'calib' | 'frame' | 'keystone'
 let calPts = [], drag = null, debug = false, showMask = false;
 const hint = document.getElementById('hint');
 function setSetupMode(m) {
@@ -882,6 +886,9 @@ function setSetupMode(m) {
   mode = m; calPts = []; drag = null;
   document.body.classList.toggle('setup', m !== 'run');
   hint.style.display = m === 'run' ? 'none' : 'block';
+  if (m === 'keystone') { hint.textContent = 'Projection area: drag the four corners until the white area is square on the wall. R resets. Q or Esc when done, then press C to calibrate again.';
+    if (!outQuad) outQuad = [[0, 0], [1, 0], [1, 1], [0, 1]]; }
+  if (wasSetup && mode === 'run' && keystoneTouched) { keystoneTouched = false; save('sb_outQuad', outQuad); memoriseWall(800); }
   if (m === 'calib') hint.textContent = 'Calibrate: in the camera preview, click the projected red corners in order 1, 2, 3, 4. Esc cancels.';
   if (m === 'frame') { hint.textContent = 'Frame: the camera view is shown underneath. Drag the four blue corners onto the photo frame (drag inside to move it). Shift+click the hand the butterfly lands on. F or Esc when done.';
     if (!frameQuad) frameQuad = [[0.36, 0.14], [0.62, 0.14], [0.62, 0.52], [0.36, 0.52]]; }
@@ -891,31 +898,48 @@ function pipRect() {
   const w = Math.min(W * 0.5, H * 0.5 * PW / PH), h = w * PH / PW;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
 }
+let keystoneTouched = false;
+function outHpx() { return outQuad ? homography(SCREEN_CORNERS, outQuad.map(q => [q[0] * W, q[1] * H])) : null; }
+function toVirt(x, y) {   // display pixel -> virtual-screen pixel
+  if (!outQuad || mode === 'keystone') return [x, y];
+  const inv = homography(outQuad.map(q => [q[0] * W, q[1] * H]), SCREEN_CORNERS);
+  if (!inv) return [x, y];
+  const [u, v] = applyH(inv, x, y); return [u * W, v * H];
+}
 canvas.addEventListener('mousemove', e => {
-  mouse.x = e.clientX; mouse.y = e.clientY;
+  if (mode === 'keystone') { if (drag && drag.ks >= 0) { outQuad[drag.ks] = [e.clientX / W, e.clientY / H]; keystoneTouched = true; } return; }
+  const [vx, vy] = toVirt(e.clientX, e.clientY);
+  mouse.x = vx; mouse.y = vy;
   if (drag && frameQuad) {
-    const nx = e.clientX / W, ny = e.clientY / H;
+    const nx = vx / W, ny = vy / H;
     if (drag.corner >= 0) frameQuad[drag.corner] = [nx, ny];
     else { const dx = nx - drag.lx, dy = ny - drag.ly; frameQuad = frameQuad.map(q => [q[0] + dx, q[1] + dy]); drag.lx = nx; drag.ly = ny; }
   }
 });
 canvas.addEventListener('mousedown', e => {
+  if (mode === 'keystone') {
+    const ks = outQuad.findIndex(q => Math.hypot(q[0] * W - e.clientX, q[1] * H - e.clientY) < 40);
+    if (ks >= 0) drag = { ks };
+    return;
+  }
+  const [vx, vy] = toVirt(e.clientX, e.clientY);
   if (mode === 'calib') {
     const r = pipRect();
-    const nx = (e.clientX - r.x) / r.w, ny = (e.clientY - r.y) / r.h;
+    const nx = (vx - r.x) / r.w, ny = (vy - r.y) / r.h;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
     if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); setSetupMode('run'); memoriseWall(800); }
   } else if (mode === 'frame' && frameQuad && e.shiftKey) {
     const inv = homography(quadPx(), SCREEN_CORNERS);
-    if (inv) { perchUV = applyH(inv, e.clientX, e.clientY); save('sb_perchUV', perchUV); }
+    if (inv) { perchUV = applyH(inv, vx, vy); save('sb_perchUV', perchUV); }
   } else if (mode === 'frame' && frameQuad) {
-    const q = quadPx(), corner = q.findIndex(p => Math.hypot(p[0] - e.clientX, p[1] - e.clientY) < 30);
-    if (corner >= 0 || inPoly(q, e.clientX, e.clientY)) drag = { corner, lx: e.clientX / W, ly: e.clientY / H };
+    const q = quadPx(), corner = q.findIndex(p => Math.hypot(p[0] - vx, p[1] - vy) < 30);
+    if (corner >= 0 || inPoly(q, vx, vy)) drag = { corner, lx: vx / W, ly: vy / H };
   } else if (mode === 'run' && testHand) mouseHeld = true;
 });
 window.addEventListener('mouseup', () => {
   mouseHeld = false;
+  if (mode === 'keystone' && drag) save('sb_outQuad', outQuad);
   if (mode === 'frame' && drag) { save('sb_frameQuad', frameQuad); rebuildSampling(); memoriseWall(800); }
   drag = null;
 });
@@ -959,6 +983,8 @@ window.addEventListener('keydown', e => {
   if (k === 'k') { nextCamera(); return; }
   if (k === 'b') { memoriseWall(300); return; }
   if (k === 'escape') setSetupMode('run');
+  else if (k === 'q') setSetupMode(mode === 'keystone' ? 'run' : 'keystone');
+  else if (k === 'r' && mode === 'keystone') { outQuad = [[0, 0], [1, 0], [1, 1], [0, 1]]; keystoneTouched = true; save('sb_outQuad', outQuad); }
   else if (k === 'c') setSetupMode(mode === 'calib' ? 'run' : 'calib');
   else if (k === 'f') setSetupMode(mode === 'frame' ? 'run' : 'frame');
   else if (k === 'd') { debug = !debug; document.body.classList.toggle('debug', debug); }
@@ -1042,7 +1068,34 @@ function frame(now) {
   if (mode === 'calib') drawCalibration();
   if (mode === 'frame' || debug || showMask) drawOverlay();
   if (debug) updateStatus();
+  present();
   requestAnimationFrame(frame);
+}
+// put the virtual screen onto the projector, inside the projection area
+function present() {
+  const g = outCtx;
+  if (mode === 'keystone') {
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    const Ho = outHpx(); if (!Ho) return;
+    const P = (u, v) => applyH(Ho, u, v);
+    g.fillStyle = `rgb(${cfg.bg | 0},${cfg.bg | 0},${cfg.bg | 0})`;
+    g.beginPath(); [P(0, 0), P(1, 0), P(1, 1), P(0, 1)].forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); g.fill();
+    g.strokeStyle = '#2a7de1'; g.lineWidth = 1.5;
+    for (let i = 1; i < 8; i++) {           // a grid: its lines should look straight and evenly spaced on the wall
+      g.beginPath(); g.moveTo(...P(i / 8, 0)); g.lineTo(...P(i / 8, 1)); g.stroke();
+      g.beginPath(); g.moveTo(...P(0, i / 8)); g.lineTo(...P(1, i / 8)); g.stroke();
+    }
+    outQuad.forEach((q, i) => {
+      const x = Math.min(W - 16, Math.max(16, q[0] * W)), y = Math.min(H - 16, Math.max(16, q[1] * H));
+      g.fillStyle = '#e00'; g.beginPath(); g.arc(x, y, 14, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.fillText(String(i + 1), x, y + 5); g.textAlign = 'start';
+    });
+    return;
+  }
+  const Ho = outHpx();
+  if (!Ho) { g.drawImage(virt, 0, 0); return; }
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  drawWarped(g, virt, Ho, 8);
 }
 function drawCalibration() {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);

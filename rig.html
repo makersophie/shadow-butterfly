@@ -233,6 +233,20 @@ function silhouetteFromImage(img) {
     const dark = transparent ? d[i + 3] > 128 : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < thr;
     d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = dark ? 255 : 0;
   }
+  // keep only the largest connected shape (drops logos, text and specks around the butterfly)
+  const lab = new Int32Array(w * h); let best = 0, bestN = 0, cur = 0;
+  for (let s = 0; s < w * h; s++) {
+    if (!d[s * 4 + 3] || lab[s]) continue;
+    cur++; let n = 0; const stack = [s]; lab[s] = cur;
+    while (stack.length) {
+      const i = stack.pop(); n++;
+      const x = i % w, y = (i / w) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1])
+        if (j >= 0 && d[j * 4 + 3] && !lab[j]) { lab[j] = cur; stack.push(j); }
+    }
+    if (n > bestN) { bestN = n; best = cur; }
+  }
+  for (let i = 0; i < w * h; i++) if (lab[i] !== best) d[i * 4 + 3] = 0;
   g.putImageData(im, 0, 0); return c;
 }
 function useShape(c) { const r = buildRig(c); if (r) rig = r; }

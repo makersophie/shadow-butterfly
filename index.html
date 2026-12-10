@@ -520,9 +520,11 @@ function usePresetImage(file) {
   img.src = URL.createObjectURL(file);
 }
 // preset shape -> sprite at the preset size, turned upright (wings left-right) like a traced shadow
-function presetSprite() {
+function presetSprite(blob) {
   const src = presetShape;
-  const sc = (W * cfg.presetSize) / src.width;
+  // match the size of the real paper shadow when there is one, so the shadow butterfly starts right on top of it
+  const span = blob ? Math.max((blob.maxX - blob.minX + 1) * cellW, (blob.maxY - blob.minY + 1) * cellH) : W * cfg.presetSize;
+  const sc = span / Math.max(src.width, src.height);
   const w = Math.max(4, Math.round(src.width * sc)), h = Math.max(4, Math.round(src.height * sc));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   c.getContext('2d').drawImage(src, 0, 0, w, h);
@@ -540,7 +542,7 @@ function presetSprite() {
   return { canvas: sprite, R, theta: 0 };
 }
 function spawn(blob, now) {
-  const sprite = cfg.shapeMode === 'preset' ? presetSprite() : blob ? makeSprite(blob) : defaultSprite();
+  const sprite = cfg.shapeMode === 'preset' ? presetSprite(blob) : blob ? makeSprite(blob) : defaultSprite();
   // it starts exactly on the real shadow, then peels away from it
   const x = blob ? (blob.mx + 0.5) * cellW : W / 2;
   const y = blob ? (blob.my + 0.5) * cellH : H * 0.65;

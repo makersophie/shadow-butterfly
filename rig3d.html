@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Butterfly 3D Rig Test</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #e9e9e9; color: #222; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #side { width: 280px; padding: 16px; background: #1d1d1d; color: #eee; font-size: 13px; overflow: auto; }
+  #side h2 { font-size: 15px; margin: 0 0 6px; font-weight: 600; }
+  #side p { color: #aaa; margin: 4px 0 12px; line-height: 1.45; }
+  #side .group { margin: 12px 0 4px; color: #bbb; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .row button { padding: 6px 10px; border-radius: 6px; border: 1px solid #555; background: #2b2b2b; color: #eee; cursor: pointer; }
+  .row button.on { background: #eee; color: #111; }
+  #side label { display: flex; justify-content: space-between; margin: 10px 0 2px; }
+  #side input[type=range] { width: 100%; }
+  #drop { margin-top: 14px; border: 1px dashed #666; border-radius: 8px; padding: 12px; text-align: center; color: #aaa; }
+  #msg { position: absolute; left: 16px; top: 12px; color: #555; font-size: 13px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><div id="msg">Loading 3D…</div></div>
+  <div id="side">
+    <h2>3D skeleton · perched on a hand</h2>
+    <p>Drag to orbit, scroll to zoom. The light comes from the viewer's side, so the wall behind shows the shadow the audience would see.</p>
+    <div class="group">Pose</div>
+    <div class="row" id="poses"></div>
+    <div class="group">Camera</div>
+    <div class="row" id="cams"></div>
+    <label><span>Closed wing angle</span><span id="v_closed">86</span></label>
+    <input type="range" id="closed" min="60" max="95" step="1" value="86">
+    <label><span>Wingbeats per second</span><span id="v_freq">6</span></label>
+    <input type="range" id="freq" min="2" max="12" step="0.5" value="6">
+    <label><span>Show skeleton</span><input type="checkbox" id="skel"></label>
+    <label><span>Show hand</span><input type="checkbox" id="showHand" checked></label>
+    <div id="drop">Drop a butterfly silhouette (PNG or photo) to use its wing shape<br><br><input type="file" id="file" accept="image/*"></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ===========================================================================
+// 2D shape -> wing parts (same splitting as the 2D rig: body axis + fore/hind waist)
+// ===========================================================================
+function orient(src) {
+  const w = src.width, h = src.height, d = src.getContext('2d').getImageData(0, 0, w, h).data;
+  let n = 0, sx = 0, sy = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) { n++; sx += x; sy += y; }
+  if (n < 20) return null;
+  const mx = sx / n, my = sy / n;
+  let cxx = 0, cyy = 0, cxy = 0, far = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) {
+    const dx = x - mx, dy = y - my; cxx += dx * dx; cyy += dy * dy; cxy += dx * dy; far = Math.max(far, dx * dx + dy * dy);
+  }
+  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const R = Math.ceil(Math.sqrt(far)) + 8;
+  const c = document.createElement('canvas'); c.width = c.height = 2 * R;
+  const g = c.getContext('2d'); g.translate(R, R); g.rotate(-theta); g.drawImage(src, -mx, -my);
+  return { canvas: c, R };
+}
+function buildParts(src, color) {
+  const o = orient(src); if (!o) return null;
+  const { canvas, R } = o, S = 2 * R;
+  const d = canvas.getContext('2d').getImageData(0, 0, S, S).data;
+  const on = (x, y) => d[(y * S + x) * 4 + 3] > 128;
+  let yTop = S, yBot = 0; const half = new Float32Array(S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y)) { yTop = Math.min(yTop, y); yBot = Math.max(yBot, y); half[y] = Math.max(half[y], Math.abs(x - R)); }
+  const hgt = yBot - yTop, a = Math.round(yTop + hgt * 0.3), b = Math.round(yTop + hgt * 0.7);
+  let splitY = Math.round(yTop + hgt * 0.5), best = Infinity;
+  for (let y = a; y <= b; y++) if (half[y] < best) { best = half[y]; splitY = y; }
+  const bodyGap = Math.max(2, R * 0.03);   // the 3D body replaces the flat body strip
+  const part = (test) => {
+    const c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'), img = g.createImageData(S, S);
+    const [r, gg, bb] = color;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (on(x, y) && test(x, y)) {
+      const i = (y * S + x) * 4; img.data[i] = r; img.data[i + 1] = gg; img.data[i + 2] = bb; img.data[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0); return c;
+  };
+  return {
+    R, S, splitY, yTop, yBot,
+    LF: part((x, y) => x < R - bodyGap && y < splitY), LH: part((x, y) => x < R - bodyGap && y >= splitY),
+    RF: part((x, y) => x > R + bodyGap && y < splitY), RH: part((x, y) => x > R + bodyGap && y >= splitY)
+  };
+}
+function defaultShape() {
+  const c = document.createElement('canvas'); c.width = 420; c.height = 360;
+  const g = c.getContext('2d'); g.translate(210, 170); g.fillStyle = '#000';
+  for (const s of [-1, 1]) {
+    g.beginPath(); g.moveTo(0, -20); g.bezierCurveTo(s * 60, -140, s * 200, -150, s * 185, -70); g.bezierCurveTo(s * 175, -20, s * 90, 0, 0, 5); g.fill();
+    g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(s * 120, 10, s * 150, 80, s * 95, 130); g.bezierCurveTo(s * 60, 160, s * 15, 110, 0, 60); g.fill();
+  }
+  g.beginPath(); g.ellipse(0, 10, 8, 80, 0, 0, Math.PI * 2); g.fill();
+  return c;
+}
+function silhouetteFromImage(img) {
+  const s = Math.min(1, 500 / Math.max(img.width, img.height));
+  const w = Math.round(img.width * s), h = Math.round(img.height * s);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h);
+  const im = g.getImageData(0, 0, w, h), d = im.data;
+  let transparent = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 200) { transparent = true; break; }
+  let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  const thr = (sum / (d.length / 4)) * 0.75;
+  for (let i = 0; i < d.length; i += 4) {
+    const dark = transparent ? d[i + 3] > 128 : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < thr;
+    d[i] = d[i + 1] = d[i + 2] = 0; d[i + 3] = dark ? 255 : 0;
+  }
+  const lab = new Int32Array(w * h); let best = 0, bestN = 0, cur = 0;
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (!d[s0 * 4 + 3] || lab[s0]) continue;
+    cur++; let n = 0; const st = [s0]; lab[s0] = cur;
+    while (st.length) { const i = st.pop(); n++; const x = i % w, y = (i / w) | 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) if (j >= 0 && d[j * 4 + 3] && !lab[j]) { lab[j] = cur; st.push(j); } }
+    if (n > bestN) { bestN = n; best = cur; }
+  }
+  for (let i = 0; i < w * h; i++) if (lab[i] !== best) d[i * 4 + 3] = 0;
+  g.putImageData(im, 0, 0); return c;
+}
+
+// ===========================================================================
+// Scene: wall, light, hand
+// ===========================================================================
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+view.appendChild(renderer.domElement);
+document.getElementById('msg').remove();
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xe9e9e9);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(7, 3.5, 1.5); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 0.5, far: 25 });
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(14, 9), new THREE.MeshStandardMaterial({ color: 0xdedede, roughness: 1 }));
+wall.rotation.y = Math.PI / 2; wall.position.set(-2.6, 1, 0); wall.receiveShadow = true; scene.add(wall);
+
+// A simple hand, index finger pointing forward (-Z); the butterfly sits on the index fingertip
+const skin = new THREE.MeshStandardMaterial({ color: 0xe2b896, roughness: 0.8 });
+const hand = new THREE.Group(); scene.add(hand);
+const capsule = (r, len, x, y, z, rx = 0) => {
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 14), skin);
+  m.geometry.rotateX(Math.PI / 2); m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true; hand.add(m); return m;
+};
+capsule(0.17, 1.5, 0, 0, -0.35);                       // index finger
+capsule(0.17, 0.55, 0.05, -0.32, 0.35, 0.9);           // middle (curled)
+capsule(0.16, 0.5, 0.08, -0.58, 0.42, 1.1);            // ring (curled)
+capsule(0.14, 0.42, 0.1, -0.8, 0.5, 1.25);             // little (curled)
+capsule(0.17, 0.6, 0.32, -0.35, 0.65, -0.5);           // thumb
+const palm = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.05, 0.95), skin);
+palm.position.set(0.05, -0.45, 0.95); palm.castShadow = true; hand.add(palm);
+const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.4, 2.6, 16), skin);
+arm.rotation.x = Math.PI / 2 - 0.35; arm.position.set(0.05, -0.95, 2.4); arm.castShadow = true; hand.add(arm);
+hand.position.set(0, 0, 0.3);
+const PERCH = new THREE.Vector3(0, 0.17 + 0.2, -0.5);   // on top of the index finger, near the tip
+
+// ===========================================================================
+// Butterfly skeleton: root -> body (thorax/abdomen/head), 4 wing hinges, antennae, legs
+// ===========================================================================
+const bug = new THREE.Group(); scene.add(bug);          // root: position + heading in the world
+const bodyRig = new THREE.Group(); bug.add(bodyRig);    // body pitch / bob
+const dark = new THREE.MeshStandardMaterial({ color: 0x2b2420, roughness: 0.7 });
+const wingHinges = {};                                   // LF, LH, RF, RH: rotate about the body axis (Z)
+let wingMeshes = [], skeletonLines = null;
+const PAPER = [232, 132, 44];                            // orange paper
+
+function buildBody() {
+  const abdomen = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.55, 6, 12), dark);
+  abdomen.geometry.rotateX(Math.PI / 2); abdomen.position.set(0, -0.01, 0.28); abdomen.castShadow = true;
+  const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), dark);
+  thorax.scale.set(1, 1, 1.5); thorax.position.set(0, 0, -0.06); thorax.castShadow = true;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.055, 16, 12), dark);
+  head.position.set(0, 0.01, -0.2); head.castShadow = true;
+  bodyRig.add(abdomen, thorax, head);
+  // antennae: thin curved tubes ending in clubs
+  for (const s of [-1, 1]) {
+    const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(s * 0.02, 0.04, -0.22), new THREE.Vector3(s * 0.08, 0.2, -0.42), new THREE.Vector3(s * 0.16, 0.33, -0.62)]);
+    const ant = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.008, 6), dark); ant.castShadow = true;
+    const club = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), dark); club.position.copy(curve.points[2]); club.castShadow = true;
+    const g = new THREE.Group(); g.add(ant, club); g.name = s < 0 ? 'antL' : 'antR'; bodyRig.add(g);
+  }
+  // six legs from the thorax down to the perch
+  for (const s of [-1, 1]) for (const z of [-0.13, -0.05, 0.03]) {
+    const knee = new THREE.Vector3(s * 0.12, -0.08, z - 0.02), foot = new THREE.Vector3(s * 0.07, -0.2, z + 0.03);
+    const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(s * 0.03, -0.04, z), knee, foot]);
+    const leg = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.007, 5), dark); leg.castShadow = true; bodyRig.add(leg);
+  }
+  for (const k of ['LF', 'LH', 'RF', 'RH']) { const h = new THREE.Group(); h.position.set(0, 0.03, -0.04); wingHinges[k] = h; bodyRig.add(h); }
+}
+// Wing planes: the canvas centre column is the hinge; the canvas lies flat (XZ), head toward -Z
+function setWings(shapeCanvas) {
+  const p = buildParts(shapeCanvas, PAPER); if (!p) return;
+  for (const m of wingMeshes) m.parent.remove(m);
+  wingMeshes = [];
+  const size = 2 * 1.05;                                 // wing radius about 1.05 units
+  for (const k of ['LF', 'LH', 'RF', 'RH']) {
+    const tex = new THREE.CanvasTexture(p[k]); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const geo = new THREE.PlaneGeometry(size, size); geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.9 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.5 });
+    // the hinge sits between fore and hind wing roots, on the body axis
+    mesh.position.z = ((p.S / 2) - (p.splitY - (p.yBot - p.yTop) * 0.08)) / p.R * (size / 2) * -1;
+    wingHinges[k].add(mesh); wingMeshes.push(mesh);
+  }
+  buildSkeletonLines();
+}
+// Bones drawn on top: spine, wing hinges and one bone per wing
+function buildSkeletonLines() {
+  if (skeletonLines) skeletonLines.parent.remove(skeletonLines);
+  const mat = (c) => new THREE.LineBasicMaterial({ color: c, depthTest: false });
+  skeletonLines = new THREE.Group(); skeletonLines.renderOrder = 10;
+  const line = (pts, c) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat(c));
+  skeletonLines.add(line([new THREE.Vector3(0, 0.03, -0.62), new THREE.Vector3(0, 0.03, 0.6)], 0xe0218a));
+  bodyRig.add(skeletonLines);
+  for (const k of ['LF', 'LH', 'RF', 'RH']) {
+    const s = k[0] === 'L' ? -1 : 1, fore = k[1] === 'F';
+    const bone = line([new THREE.Vector3(0, 0, 0), new THREE.Vector3(s * 0.95, 0, fore ? -0.55 : 0.45)], fore ? 0xff8a00 : 0x1aa36b);
+    bone.renderOrder = 10; bone.name = 'bone'; bone.visible = skeletonLines.visible;
+    const old = wingHinges[k].getObjectByName('bone'); if (old) wingHinges[k].remove(old);
+    wingHinges[k].add(bone);
+  }
+  setSkeletonVisible(showSkel);
+}
+let showSkel = false;
+function setSkeletonVisible(v) {
+  showSkel = v; if (skeletonLines) skeletonLines.visible = v;
+  for (const k in wingHinges) { const b = wingHinges[k].getObjectByName('bone'); if (b) b.visible = v; }
+}
+buildBody();
+setWings(defaultShape());
+
+// ===========================================================================
+// Poses. Wing angle: 0 = flat open, 90 = straight up (wings together over the back)
+// ===========================================================================
+const deg = Math.PI / 180;
+const st = { pose: 'perch', t: 0, phase: 0, bask: 0, baskTarget: 0, hold: 2 + Math.random() * 3,
+             pos: PERCH.clone(), closedAngle: 86, freq: 6 };
+const ease = (t) => t * t * (3 - 2 * t);
+function stroke(p) { p = ((p % 1) + 1) % 1; return p < 0.4 ? 1 - ease(p / 0.4) : ease((p - 0.4) / 0.6); }
+function setWingAngles(lf, lh, rf, rh) {
+  wingHinges.LF.rotation.z = -lf * deg; wingHinges.LH.rotation.z = -lh * deg;
+  wingHinges.RF.rotation.z = rf * deg; wingHinges.RH.rotation.z = rh * deg;
+}
+function update(dt) {
+  st.t += dt;
+  let target, a;
+  if (st.pose === 'perch') {
+    // sideways on the finger: wings closed over the back, now and then opened slowly to bask
+    target = PERCH;
+    st.hold -= dt;
+    if (st.hold <= 0) { st.baskTarget = st.baskTarget ? 0 : 1; st.hold = st.baskTarget ? 1.5 + Math.random() * 2 : 3 + Math.random() * 4; }
+    st.bask += (st.baskTarget - st.bask) * Math.min(1, dt * 1.8);
+    a = st.closedAngle + (35 - st.closedAngle) * ease(st.bask) + Math.sin(st.t * 1.7) * 1.5;
+    const hindA = a - 2 * (1 - st.bask);
+    setWingAngles(a, hindA, a, hindA);
+    bodyRig.position.y = 0; bodyRig.rotation.x = Math.sin(st.t * 0.9) * 0.02;
+  } else if (st.pose === 'open') {
+    target = PERCH;
+    a = 8 + Math.sin(st.t * 1.2) * 4;
+    setWingAngles(a, a * 0.9, a, a * 0.9);
+    bodyRig.position.y = 0; bodyRig.rotation.x = 0;
+  } else {
+    // flying: hover above the hand on a slow loop
+    target = new THREE.Vector3(Math.sin(st.t * 0.7) * 0.6, 1.3 + Math.sin(st.t * 1.3) * 0.2, -0.6 + Math.cos(st.t * 0.5) * 0.5);
+    st.phase += dt * st.freq;
+    const f = -25 + 110 * stroke(st.phase), h = -25 + 110 * stroke(st.phase - 0.12);
+    setWingAngles(f, h, f, h);
+    bodyRig.position.y = -0.05 * (1 - stroke(st.phase)) * -1;
+    bodyRig.rotation.x = -0.25;
+  }
+  st.pos.lerp(target, Math.min(1, dt * (st.pose === 'fly' ? 2 : 3)));
+  bug.position.copy(st.pos);
+  // antennae sway a little
+  const al = bodyRig.getObjectByName('antL'), ar = bodyRig.getObjectByName('antR');
+  if (al) { al.rotation.x = Math.sin(st.t * 2.1) * 0.06; ar.rotation.x = Math.sin(st.t * 2.1 + 0.8) * 0.06; }
+}
+
+// ===========================================================================
+// UI
+// ===========================================================================
+const POSES = [['perch', '停在手上（側身合翅）'], ['open', '停在手上（張翅）'], ['fly', '飛行']];
+const CAMS = {
+  side: [[7.5, 1.2, -0.2], [0, 0.4, -0.3], '側面'],
+  above: [[3.2, 4.2, -3.6], [0, 0.3, -0.3], '斜上方'],
+  front: [[0.4, 1.0, -6.5], [0, 0.4, -0.3], '正面'],
+  wall: [[6, 1.6, 4.5], [-2.6, 0.6, -0.3], '看牆上的影子']
+};
+function setCam(k) { const [p, t] = CAMS[k]; camera.position.set(...p); controls.target.set(...t); controls.update(); }
+const posesEl = document.getElementById('poses'), camsEl = document.getElementById('cams');
+const renderPoses = () => posesEl.innerHTML = POSES.map(([k, l]) => `<button data-k="${k}" class="${st.pose === k ? 'on' : ''}">${l}</button>`).join('');
+renderPoses();
+posesEl.addEventListener('click', e => { const k = e.target.dataset.k; if (k) { st.pose = k; renderPoses(); } });
+camsEl.innerHTML = Object.entries(CAMS).map(([k, v]) => `<button data-k="${k}">${v[2]}</button>`).join('');
+camsEl.addEventListener('click', e => { const k = e.target.dataset.k; if (k) setCam(k); });
+const bind = (id, key) => { const el = document.getElementById(id); el.addEventListener('input', () => { st[key] = parseFloat(el.value); document.getElementById('v_' + id).textContent = el.value; }); };
+bind('closed', 'closedAngle'); bind('freq', 'freq');
+document.getElementById('skel').addEventListener('change', e => setSkeletonVisible(e.target.checked));
+document.getElementById('showHand').addEventListener('change', e => { hand.visible = e.target.checked; });
+const loadFile = (f) => { if (!f) return; const img = new Image(); img.onload = () => setWings(silhouetteFromImage(img)); img.src = URL.createObjectURL(f); };
+document.getElementById('file').addEventListener('change', e => loadFile(e.target.files[0]));
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
+function resize() {
+  const r = view.getBoundingClientRect();
+  renderer.setSize(Math.max(1, r.width), Math.max(1, r.height), false);
+  camera.aspect = Math.max(1, r.width) / Math.max(1, r.height); camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize(); setCam('side');
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { update(Math.min(0.05, clock.getDelta())); controls.update(); renderer.render(scene, camera); });
+window.__rig = { st, setCam, setSkeletonVisible };
+</script>
+</body>
+</html>

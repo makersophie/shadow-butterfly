@@ -710,7 +710,9 @@ function insetQuad(Hq, u, v) { return [[u, v], [1 - u, v], [1 - u, 1 - v], [u, 1
 function personQuadPx() {
   if (!cfg.projectFrame) return quadPx();
   const Hq = quadH(); if (!Hq) return quadPx();
-  const k = frameInsets(); return insetQuad(Hq, k.mu, k.mv);
+  // mat margin on the left, right and top; at the bottom the person stands right on the frame's edge
+  const k = frameInsets(), u0 = k.mu, v0 = k.mv, u1 = 1 - k.mu, v1 = 1 - k.fv;
+  return [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([a, b]) => applyH(Hq, a, b));
 }
 function personH() { return homography(SCREEN_CORNERS, personQuadPx()); }
 function drawProjectedFrame() {

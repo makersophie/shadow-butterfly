@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distant Person Test</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #e6e6e6; color: #222; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #side { width: 280px; padding: 16px; background: #1d1d1d; color: #eee; font-size: 13px; overflow: auto; }
+  #side h2 { font-size: 15px; margin: 0 0 6px; font-weight: 600; }
+  #side p { color: #aaa; margin: 4px 0 12px; line-height: 1.45; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .row button { padding: 6px 10px; border-radius: 6px; border: 1px solid #555; background: #2b2b2b; color: #eee; cursor: pointer; }
+  .row button.on { background: #eee; color: #111; }
+  #side label { display: flex; justify-content: space-between; align-items: center; margin: 10px 0 2px; }
+  #side input[type=range] { width: 100%; }
+  #state { font-family: ui-monospace, monospace; font-size: 12px; color: #9f9; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><canvas id="stage"></canvas></div>
+  <div id="side">
+    <h2>The distant person</h2>
+    <p>A half-length shadow figure projected inside the photo frame. Drag the four blue corners onto the real frame; the figure is warped to fit it. When the butterfly comes, the person raises a hand, it lands on the fingertips, and the person waves goodbye when it leaves.</p>
+    <div class="row">
+      <button id="auto" class="on">Auto loop</button>
+      <button id="come">Butterfly comes</button>
+      <button id="leave">Butterfly leaves</button>
+    </div>
+    <label><span>Show mock frame</span><input type="checkbox" id="showFrame" checked></label>
+    <label><span>Show corner handles</span><input type="checkbox" id="showHandles" checked></label>
+    <label><span>Show skeleton</span><input type="checkbox" id="showSkel"></label>
+    <label><span>Shadow darkness</span><span id="v_dark">0.6</span></label>
+    <input type="range" id="dark" min="0.2" max="1" step="0.05" value="0.6">
+    <div class="row"><button id="resetCorners">Reset corners</button></div>
+    <div id="state"></div>
+  </div>
+</div>
+
+<script>
+{
+// ===========================================================================
+// Homography + perspective-warped drawing (projection mapping into the frame)
+// ===========================================================================
+function solve(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c]; if (Math.abs(d) < 1e-12) return null;
+    for (let k = c; k <= n; k++) M[c][k] /= d;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c]; if (f) for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map(r => r[n]);
+}
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  const h = solve(A, b); if (!h) return null; h.push(1); return h;
+}
+function applyH(h, x, y) { const w = h[6] * x + h[7] * y + h[8]; return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w]; }
+
+// Draw one source triangle onto one destination triangle (affine), clipped to it
+function drawTri(g, img, s0, s1, s2, d0, d1, d2) {
+  const cx = (d0[0] + d1[0] + d2[0]) / 3, cy = (d0[1] + d1[1] + d2[1]) / 3;
+  const grow = (p) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * 0.7, p[1] + dy / l * 0.7]; };
+  const e1x = s1[0] - s0[0], e1y = s1[1] - s0[1], e2x = s2[0] - s0[0], e2y = s2[1] - s0[1];
+  const f1x = d1[0] - d0[0], f1y = d1[1] - d0[1], f2x = d2[0] - d0[0], f2y = d2[1] - d0[1];
+  const det = e1x * e2y - e2x * e1y; if (Math.abs(det) < 1e-9) return;
+  const a = (f1x * e2y - f2x * e1y) / det, c = (f2x * e1x - f1x * e2x) / det;
+  const b = (f1y * e2y - f2y * e1y) / det, d = (f2y * e1x - f1y * e2x) / det;
+  const e = d0[0] - a * s0[0] - c * s0[1], f = d0[1] - b * s0[0] - d * s0[1];
+  const [p0, p1, p2] = [grow(d0), grow(d1), grow(d2)];
+  g.save();
+  g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath(); g.clip();
+  g.transform(a, b, c, d, e, f);
+  g.drawImage(img, 0, 0);
+  g.restore();
+}
+// Warp a whole canvas into a quad with a grid of triangles (keeps the perspective correct)
+function drawWarped(g, img, H, n = 10) {
+  const W = img.width, Hh = img.height;
+  const P = [];
+  for (let j = 0; j <= n; j++) { P.push([]); for (let i = 0; i <= n; i++) P[j].push(applyH(H, i / n, j / n)); }
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const sx0 = i / n * W, sx1 = (i + 1) / n * W, sy0 = j / n * Hh, sy1 = (j + 1) / n * Hh;
+    drawTri(g, img, [sx0, sy0], [sx1, sy0], [sx1, sy1], P[j][i], P[j][i + 1], P[j + 1][i + 1]);
+    drawTri(g, img, [sx0, sy0], [sx1, sy1], [sx0, sy1], P[j][i], P[j + 1][i + 1], P[j + 1][i]);
+  }
+}
+
+// ===========================================================================
+// The person: a half-length shadow figure with a simple skeleton
+//   figure space is 600 x 800 (the photo inside the frame)
+// ===========================================================================
+const FW = 600, FH = 800;
+const fig = document.createElement('canvas'); fig.width = FW; fig.height = FH;
+const fg = fig.getContext('2d');
+const SHOULDER_R = [410, 418], SHOULDER_L = [190, 418];
+const UPPER = 150, FORE = 138;
+const REST = [430, 780], REACH = [492, 250];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1]], sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const mul = (a, k) => [a[0] * k, a[1] * k], norm = (a) => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
+const lerp2 = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+
+// Two-bone IK: shoulder -> elbow -> hand, elbow bending downward
+function ik(S, T) {
+  const dx = T[0] - S[0], dy = T[1] - S[1];
+  const d = Math.min(UPPER + FORE - 0.5, Math.max(Math.abs(UPPER - FORE) + 1, Math.hypot(dx, dy)));
+  const base = Math.atan2(dy, dx);
+  const A = Math.acos((UPPER * UPPER + d * d - FORE * FORE) / (2 * UPPER * d));
+  const elbow = [S[0] + UPPER * Math.cos(base + A), S[1] + UPPER * Math.sin(base + A)];
+  const hand = [S[0] + d * Math.cos(base), S[1] + d * Math.sin(base)];
+  return { elbow, hand };
+}
+// Where the butterfly sits: on top of the fingers
+function fingerPerch(arm) {
+  const u = norm(sub(arm.hand, arm.elbow));
+  let up = [u[1], -u[0]]; if (up[1] > 0) up = mul(up, -1);
+  return add(add(arm.hand, mul(u, 62)), mul(up, 20));
+}
+function drawFigure(p) {
+  const g = fg;
+  g.clearRect(0, 0, FW, FH);
+  g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
+  // torso (breathing = tiny vertical swell from the bottom edge)
+  g.save(); g.translate(300, FH); g.scale(1, 1 + 0.008 * Math.sin(p.t * 1.6)); g.translate(-300, -FH);
+  g.beginPath(); g.moveTo(145, FH); g.lineTo(148, 478);
+  g.quadraticCurveTo(150, 398, 232, 390); g.lineTo(368, 390); g.quadraticCurveTo(450, 398, 452, 478); g.lineTo(455, FH); g.closePath(); g.fill();
+  g.fillRect(272, 300, 56, 110);                                     // neck
+  g.restore();
+  // head (tilts toward the butterfly) with hair
+  g.save(); g.translate(300, 330); g.rotate(p.headTilt); g.translate(-300, -330);
+  g.beginPath(); g.ellipse(300, 250, 76, 94, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(298, 212, 90, 78, 0, Math.PI, Math.PI * 2.02); g.fill();
+  g.beginPath(); g.ellipse(232, 262, 26, 64, 0.15, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(370, 262, 24, 60, -0.15, 0, Math.PI * 2); g.fill();
+  g.restore();
+  // resting arm on the left side of the picture
+  g.lineWidth = 50; g.beginPath(); g.moveTo(...SHOULDER_L); g.lineTo(168, 600); g.stroke();
+  g.lineWidth = 44; g.beginPath(); g.moveTo(168, 600); g.lineTo(176, 790); g.stroke();
+  // reaching arm
+  const arm = p.arm;
+  g.lineWidth = 50; g.beginPath(); g.moveTo(...SHOULDER_R); g.lineTo(...arm.elbow); g.stroke();
+  g.lineWidth = 42; g.beginPath(); g.moveTo(...arm.elbow); g.lineTo(...arm.hand); g.stroke();
+  // hand: palm + four fingers + thumb, pointing along the forearm
+  const u = norm(sub(arm.hand, arm.elbow)); const side = [-u[1], u[0]];
+  const ang = Math.atan2(u[1], u[0]);
+  g.beginPath(); g.ellipse(...add(arm.hand, mul(u, 16)), 36, 30, ang, 0, Math.PI * 2); g.fill();
+  [[-21, 0.12, 54], [-7, 0.04, 64], [7, -0.04, 61], [21, -0.12, 50]].forEach(([o, spread, len]) => {
+    const start = add(add(arm.hand, mul(u, 30)), mul(side, o));
+    const dir = [Math.cos(ang + spread), Math.sin(ang + spread)];
+    g.lineWidth = 15; g.beginPath(); g.moveTo(...start); g.lineTo(...add(start, mul(dir, len))); g.stroke();
+  });
+  const thumbDir = [Math.cos(ang - 1.0), Math.sin(ang - 1.0)], tStart = add(arm.hand, mul(side, -24));
+  g.lineWidth = 17; g.beginPath(); g.moveTo(...tStart); g.lineTo(...add(tStart, mul(thumbDir, 44))); g.stroke();
+}
+
+// ===========================================================================
+// Scene: corners, butterfly, person reacting
+// ===========================================================================
+const canvas = document.getElementById('stage'), ctx = canvas.getContext('2d');
+const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
+let W = 0, H = 0;
+function load(k, f) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : f; } catch { return f; } }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const defaultCorners = () => [[0.12, 0.14], [0.36, 0.16], [0.355, 0.66], [0.125, 0.68]];   // TL, TR, BR, BL (fractions of the view)
+let corners = load('person_corners', defaultCorners());
+function resize() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  W = canvas.width = layer.width = Math.max(1, r.width | 0);
+  H = canvas.height = layer.height = Math.max(1, r.height | 0);
+}
+window.addEventListener('resize', resize);
+const px = (c) => [c[0] * W, c[1] * H];
+const figH = () => homography([[0, 0], [1, 0], [1, 1], [0, 1]], corners.map(px));   // figure (0..1) -> screen
+const toScreen = (H_, p) => applyH(H_, p[0] / FW, p[1] / FH);
+
+// the demo butterfly (a flapping silhouette, like the main program's)
+const bfly = (() => {
+  const R = 34, c = document.createElement('canvas'); c.width = c.height = 2 * R;
+  const g = c.getContext('2d'); g.translate(R, R); g.scale(0.55, 0.55); g.fillStyle = '#000';
+  for (const s of [-1, 1]) {
+    g.beginPath(); g.ellipse(s * 22, -14, 24, 30, s * 0.5, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(s * 16, 20, 15, 20, -s * 0.4, 0, Math.PI * 2); g.fill();
+  }
+  g.fillRect(-3, -30, 6, 58);
+  return { c, R };
+})();
+const B = { mode: 'away', x: -60, y: 0, vx: 0, vy: 0, phase: 0, rot: 0, timer: 2.5 };
+const P = { reach: 0, wave: 0, t: 0, headTilt: 0 };
+let autoLoop = true, showFrame = true, showHandles = true, showSkel = false, darkness = 0.6;
+
+function steer(tx, ty, dt, speed) {
+  const dx = tx - B.x, dy = ty - B.y, d = Math.hypot(dx, dy) || 1, arrive = Math.min(1, d / 140), k = Math.min(1, dt * 2.5);
+  B.vx += (dx / d * speed * arrive - B.vx) * k; B.vy += (dy / d * speed * arrive - B.vy) * k;
+  const wob = Math.sin(P.t * 6.5) * 50 * arrive;
+  B.x += (B.vx + (-dy / d) * wob) * dt; B.y += (B.vy + (dx / d) * wob) * dt;
+  if (Math.hypot(B.vx, B.vy) > 20) B.rot += ((Math.atan2(B.vy, B.vx) + Math.PI / 2 - B.rot + Math.PI * 3) % (Math.PI * 2) - Math.PI) * Math.min(1, dt * 6);
+  return d;
+}
+function update(dt) {
+  P.t += dt;
+  const Hf = figH();
+  // the person's pose: reach (0 = arm down, 1 = hand up) and wave
+  let target = lerp2(REST, REACH, easeIO(P.reach));
+  if (P.wave > 0) { target = add(target, [Math.sin(P.t * 9) * 34 * Math.min(1, P.wave), 0]); }
+  target = add(target, [Math.sin(P.t * 1.3) * 3, Math.sin(P.t * 1.1) * 2]);
+  const arm = ik(SHOULDER_R, target);
+  P.arm = arm;
+  const perch = toScreen(Hf, fingerPerch(arm));
+  const near = Math.hypot(B.x - perch[0], B.y - perch[1]);
+
+  // butterfly story
+  if (B.mode === 'away') {
+    B.x = -60; B.y = H * 0.45; if (autoLoop && (B.timer -= dt) <= 0) { B.mode = 'in'; B.vx = 120; B.vy = -40; }
+  } else if (B.mode === 'in') {
+    B.phase += dt * 7;
+    if (steer(perch[0], perch[1], dt, 260) < 6) { B.mode = 'perched'; B.timer = 5; }
+  } else if (B.mode === 'perched') {
+    B.phase += dt * 0.7; B.x = perch[0]; B.y = perch[1];
+    const u = norm(sub(arm.hand, arm.elbow)); B.rot += ((Math.atan2(u[1], u[0]) + Math.PI / 2 - B.rot + Math.PI * 3) % (Math.PI * 2) - Math.PI) * Math.min(1, dt * 4);
+    if (autoLoop && (B.timer -= dt) <= 0) leave();
+  } else if (B.mode === 'out') {
+    B.phase += dt * 7;
+    if (steer(W + 80, H * 0.35, dt, 300) < 40) { B.mode = 'away'; B.timer = 2.5; }
+  }
+  // the person reacts: reach when the butterfly comes close, hold while it sits, wave when it leaves
+  const wantReach = (B.mode === 'in' && near < Math.max(W, H) * 0.45) || B.mode === 'perched' || P.wave > 0;
+  P.reach += ((wantReach ? 1 : 0) - P.reach) * Math.min(1, dt * (wantReach ? 1.6 : 0.9));
+  if (P.wave > 0) P.wave -= dt;
+  P.headTilt += ((wantReach ? 0.13 : 0) + Math.sin(P.t * 0.8) * 0.02 - P.headTilt) * Math.min(1, dt * 2);
+  return { Hf, perch };
+}
+const easeIO = (t) => t * t * (3 - 2 * t);
+function leave() { if (B.mode !== 'perched') return; B.mode = 'out'; B.vx = 60; B.vy = -160; P.wave = 2.6; }
+function come() { if (B.mode === 'away') { B.mode = 'in'; B.vx = 120; B.vy = -40; } }
+
+// ===========================================================================
+// Drawing
+// ===========================================================================
+function drawMockFrame() {
+  const q = corners.map(px), c = q.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
+  const out = q.map(p => [c[0] + (p[0] - c[0]) * 1.16, c[1] + (p[1] - c[1]) * 1.11]);
+  ctx.fillStyle = '#e9b949';
+  ctx.beginPath(); out.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath();
+  q.slice().reverse().forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath();
+  ctx.fill('evenodd');
+}
+function drawSkeleton(Hf) {
+  const s = (p) => toScreen(Hf, p);
+  ctx.save(); ctx.lineWidth = 2.5;
+  const seg = (a, b, col) => { ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(...s(a)); ctx.lineTo(...s(b)); ctx.stroke(); };
+  seg([300, 800], [300, 330], '#e0218a'); seg([300, 330], [300 + Math.sin(P.headTilt) * 90, 330 - Math.cos(P.headTilt) * 90], '#e0218a');
+  seg(SHOULDER_L, SHOULDER_R, '#e0218a');
+  seg(SHOULDER_R, P.arm.elbow, '#ff8a00'); seg(P.arm.elbow, P.arm.hand, '#ff8a00');
+  seg(SHOULDER_L, [168, 600], '#1aa36b'); seg([168, 600], [176, 790], '#1aa36b');
+  for (const j of [SHOULDER_R, P.arm.elbow, P.arm.hand, SHOULDER_L, [300, 330]]) {
+    ctx.fillStyle = '#ff8a00'; ctx.beginPath(); ctx.arc(...s(j), 5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const { Hf } = update(dt);
+  ctx.fillStyle = '#e6e6e6'; ctx.fillRect(0, 0, W, H);       // the lit wall
+  if (showFrame) drawMockFrame();
+  // shadows: the person warped into the frame + the butterfly, composited once
+  drawFigure(P);
+  lctx.clearRect(0, 0, W, H);
+  if (Hf) drawWarped(lctx, fig, Hf, 12);
+  if (B.mode !== 'away') {
+    const flap = B.mode === 'perched' ? 0.62 + 0.38 * Math.cos(B.phase * Math.PI * 2) : 0.18 + 0.82 * Math.abs(Math.cos(B.phase * Math.PI * 2));
+    lctx.save(); lctx.translate(B.x, B.y); lctx.rotate(B.rot); lctx.scale(flap, 1); lctx.drawImage(bfly.c, -bfly.R, -bfly.R); lctx.restore();
+  }
+  ctx.save(); ctx.globalAlpha = darkness; ctx.filter = 'blur(1.5px)'; ctx.drawImage(layer, 0, 0); ctx.restore();
+  if (showSkel && Hf) drawSkeleton(Hf);
+  if (showHandles) {
+    corners.map(px).forEach((p, i) => {
+      ctx.fillStyle = '#2a7de1'; ctx.beginPath(); ctx.arc(p[0], p[1], 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center'; ctx.fillText(String(i + 1), p[0], p[1] + 4);
+    });
+  }
+  document.getElementById('state').textContent = `butterfly: ${B.mode}\nreach: ${P.reach.toFixed(2)}${P.wave > 0 ? '  waving' : ''}`;
+  requestAnimationFrame(frame);
+}
+
+// ===========================================================================
+// Controls: drag corners, buttons
+// ===========================================================================
+let dragging = -1;
+canvas.addEventListener('pointerdown', e => {
+  if (!showHandles) return;
+  const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  dragging = corners.map(px).findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 18);
+  if (dragging >= 0) canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (dragging < 0) return;
+  const r = canvas.getBoundingClientRect();
+  corners[dragging] = [(e.clientX - r.left) / W, (e.clientY - r.top) / H];
+});
+canvas.addEventListener('pointerup', () => { if (dragging >= 0) save('person_corners', corners); dragging = -1; });
+const autoBtn = document.getElementById('auto');
+autoBtn.onclick = () => { autoLoop = !autoLoop; autoBtn.classList.toggle('on', autoLoop); };
+document.getElementById('come').onclick = come;
+document.getElementById('leave').onclick = leave;
+document.getElementById('resetCorners').onclick = () => { corners = defaultCorners(); save('person_corners', corners); };
+document.getElementById('showFrame').onchange = e => { showFrame = e.target.checked; };
+document.getElementById('showHandles').onchange = e => { showHandles = e.target.checked; };
+document.getElementById('showSkel').onchange = e => { showSkel = e.target.checked; };
+document.getElementById('dark').oninput = e => { darkness = parseFloat(e.target.value); document.getElementById('v_dark').textContent = e.target.value; };
+resize();
+requestAnimationFrame(frame);
+window.__person = { B, P, corners: () => corners, setCorners: (c) => { corners = c; }, come, leave, setSkel: (v) => { showSkel = v; } };
+}
+</script>
+</body>
+</html>

@@ -42,7 +42,7 @@
       Tuning (nothing is shown on the projection; settings are saved):
       <code>1 2</code> shadow sensitivity (less / more), <code>3 4</code> smallest butterfly shadow,
       <code>[ ]</code> butterfly darkness, <code>- =</code> butterfly blur, <code>, .</code> background light, <code>9 0</code> butterfly size,
-      hold <code>V</code> to see the detected shadows (magenta = butterfly, cyan = hand).
+      hold <code>V</code> to outline the detected shadows (green = butterfly, light blue = hand).
     </div>
     <div style="margin-top:8px">
       Testing: <code>Space</code> spawn a butterfly, <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
@@ -659,14 +659,25 @@ function drawCalibration() {
   });
 }
 function drawOverlay() {
-  // detected shadows: magenta = butterfly candidate, cyan = hand, blue = other shadows
+  // detected shadows as outlines only: green = butterfly, light blue = hand, grey = other shadows.
+  // Bright, thin lines, so the camera never mistakes them for a shadow.
   const hl = handComp ? handComp.label : -1, fl = flyComp ? flyComp.label : -1;
+  const paths = { fly: new Path2D(), hand: new Path2D(), other: new Path2D() };
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
-    const l = labels[i];
-    ctx.fillStyle = l === fl ? 'rgba(230,0,200,.8)' : l === hl ? 'rgba(0,210,230,.8)' : 'rgba(60,110,255,.5)';
-    ctx.fillRect((i % GW) * cellW, ((i / GW) | 0) * cellH, cellW, cellH);
+    const x = i % GW, y = (i / GW) | 0, l = labels[i];
+    const path = l === fl ? paths.fly : l === hl ? paths.hand : paths.other;
+    const x0 = x * cellW, y0 = y * cellH, x1 = x0 + cellW, y1 = y0 + cellH;
+    if (x === 0 || labels[i - 1] !== l) { path.moveTo(x0, y0); path.lineTo(x0, y1); }
+    if (x === GW - 1 || labels[i + 1] !== l) { path.moveTo(x1, y0); path.lineTo(x1, y1); }
+    if (y === 0 || labels[i - GW] !== l) { path.moveTo(x0, y0); path.lineTo(x1, y0); }
+    if (y === GH - 1 || labels[i + GW] !== l) { path.moveTo(x0, y1); path.lineTo(x1, y1); }
   }
+  ctx.save();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#00e060'; ctx.stroke(paths.fly);
+  ctx.strokeStyle = '#2ec8ff'; ctx.stroke(paths.hand);
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#9aa7b8'; ctx.stroke(paths.other);
+  ctx.restore();
   if (tip && handComp) {
     ctx.strokeStyle = '#0a0'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2); ctx.stroke();

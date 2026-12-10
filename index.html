@@ -944,7 +944,7 @@ window.addEventListener('mouseup', () => {
   drag = null;
 });
 
-document.getElementById('shapeFile').addEventListener('change', e => usePresetImage(e.target.files[0]));
+document.getElementById('shapeFile').addEventListener('change', e => { usePresetImage(e.target.files[0]); e.target.value = ''; e.target.blur(); canvas.focus?.(); });
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => { e.preventDefault(); usePresetImage(e.dataTransfer.files[0]); });
 
@@ -976,7 +976,8 @@ async function nextCamera() {
 window.addEventListener('keyup', e => { if (e.key.toLowerCase() === 'v') showMask = false; });
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') { if (k !== 'escape') return; }
+  const typing = e.target.closest && e.target.closest('#panel') && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT');   // only the debug panel's own controls keep the keys
+  if (typing) { if (k !== 'escape') return; }
   const a = ADJUST[k];
   if (a && mode === 'run') { e.preventDefault(); adjust(a[0], a[1]); return; }
   if (k === 'v') { showMask = true; return; }

@@ -6,6 +6,6 @@ Live: https://makersophie.github.io/shadow-butterfly/
 
 Open in Chrome, allow the camera, and keep the wall empty for two seconds after Start while it memorises the empty wall.
 
-Setup: `K` next camera, `C` calibrate camera to projector, `F` mark the photo frame and perch point, `B` memorise the empty wall again.
+Keys: `Enter` full-screen show, `Esc` opens the panels on both sides (position, colours, detection / person, butterfly), `Tab` hides the panels for a moment, arrow keys nudge the last corner, `Space` releases a test butterfly.
 
-Tuning hotkeys (no UI on the projection, settings are saved): `1` `2` shadow sensitivity, `3` `4` smallest butterfly shadow, `[` `]` butterfly darkness, `-` `=` butterfly blur, `,` `.` background light, `9` `0` butterfly size. Hold `V` to see detected shadows (magenta = butterfly, cyan = hand).
+Order: square up the projection area, calibrate the camera, drag the two lit areas onto the picture frames, then memorise the empty wall.

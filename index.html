@@ -491,10 +491,10 @@ function findShadows() {
     if (c.edge) { if (c.count >= cfg.minHand) { held.push(c); if (!hand || c.count > hand.count) hand = c; } }
     else if (c.count >= cfg.minBlob) (c.cut ? held : loose).push(c);
   }
-  const fly = cfg.findBy === 'color' ? (findPaper() ? paperOnWall(paper) : null) : findButterfly(loose, held);
+  const fly = cfg.findBy === 'color' ? (findPaper()?.seen >= 3 ? paperOnWall(paper) : null) : findButterfly(loose, held);
   shapesSeen = comps;
   // skin color is only needed where a hand does not light up: a wall already as bright as the camera can show, or no beam on the wall
-  const skin = cfg.findBy === 'color' && wallTop * cfg.brightBy < 245 && wallMid > wallTop * 0.6 ? null : findSkin(); if (skin) lastSkin = skin;
+  const skin = cfg.findBy === 'color' && inBeam() ? null : findSkin(); if (skin) lastSkin = skin;
   if (cfg.findBy === 'color' && fly) hand = null;   // only the shadow of the paper, its stick and the hand on it
   else if (!hand) hand = (cfg.findBy === 'color' && findBrightHand()) || skin;   // its shadow comes first: that is what people see on the wall
   return { hand, fly };
@@ -605,7 +605,7 @@ function findThings(d, gain) {
   things.sort((a, b) => b.n - a.n); things.length = Math.min(things.length, 4);
   for (const t of things) t.rim = t.cells.filter(i => camLab[i - 1] !== t.lab || camLab[i + 1] !== t.lab || camLab[i - CW] !== t.lab || camLab[i + CW] !== t.lab);
 }
-let paper = null, paperTurn = 0;
+let paper = null, paperTurn = 0, bestScore = 0;
 function findPaper() {
   const now = performance.now();
   if (++paperTurn % 3 && paper && now - paper.at < 250) return paper;
@@ -620,13 +620,16 @@ function findPaper() {
   if (best.t) for (let r = 2; r >= 0.5; r /= 2) for (const [dx, dy, dk, da] of [[r, 0, 1, 0], [-r, 0, 1, 0], [0, r, 1, 0], [0, -r, 1, 0], [0, 0, 1 + r * 0.025, 0], [0, 0, 1 - r * 0.025, 0], [0, 0, 1, r * 0.06], [0, 0, 1, -r * 0.06]]) {
     const b = { ...best, x: best.x + dx, y: best.y + dy, size: best.size * dk, a: best.a + da }; b.s = matchShape(sp, b.t.lab, b.x, b.y, b.size, b.a, true, camLab, CW, CH); if (b.s > best.s) best = b;
   }
+  bestScore = best.s;
   const tracked = paper && now - paper.at < 600;
-  if (best.s >= (tracked ? 0.5 : PAPER_MATCH)) return paper = { ...best, at: now };
-  const c = things.find(t => t.col > 0.45 && t.n > 220);   // tilted, so the outline does not fit, but clearly in the color of the paper
-  if (c) return paper = { s: 0, t: c, x: c.mx, y: c.my, size: Math.sqrt(c.n), a: tracked ? paper.a : 0, at: now, byColor: true };
+  if (best.s >= (tracked ? 0.62 : PAPER_MATCH)) return paper = { ...best, at: now, seen: (tracked ? paper.seen : 0) + 1 };
+  const c = !inBeam() && things.find(t => t.col > 0.45 && t.n > 220);   // tilted, so the outline does not fit, but clearly in the color of the paper
+  if (c) return paper = { s: 0, t: c, x: c.mx, y: c.my, size: Math.sqrt(c.n), a: tracked ? paper.a : 0, at: now, byColor: true, seen: (tracked ? paper.seen : 0) + 1 };
   return tracked && now - paper.at < 300 ? paper : null;
 }
-const PAPER_MATCH = 0.62;
+const PAPER_MATCH = 0.7;   // in pictures from the room a hand reached 0.60 at most, the paper mostly 0.78 and more
+// the projector lights up what is held in its beam; then brightness and outline decide, never the color
+const inBeam = () => wallTop * cfg.brightBy < 245 && wallMid > wallTop * 0.6;
 function paperOnWall(p) {   // the paper as seen on the wall: place, size and angle in the projector grid
   const [x, y] = mapCam(p.x, p.y), r = p.size * 0.5, [ux, uy] = mapCam(p.x + Math.sin(p.a) * r, p.y - Math.cos(p.a) * r), [sx, sy] = mapCam(p.x + Math.cos(p.a) * r, p.y + Math.sin(p.a) * r);
   const c = { label: -3, cells: [], count: Math.max(1, Math.abs((ux - x) * (sy - y) - (uy - y) * (sx - x)) * 4), mx: x, my: y, theta: Math.atan2(uy - y, ux - x) + Math.PI / 2, color: true, paper: p };
@@ -837,7 +840,7 @@ function handPerch() {
 // Shadow butterfly
 // ---------------------------------------------------------------------------
 let B = { active: false };
-let leaving = [], paperIsNew = true, areas = [];   // butterflies replaced by a new one, fading out
+let areas = [];
 let holdStart = 0, lastFlyAt = 0, lastFly = null, cooldownUntil = 0, holdProgress = 0;
 
 // Trace the butterfly's shadow once, pixel by pixel, from the full-resolution camera image
@@ -1180,7 +1183,7 @@ function updateButterfly(dt, now) {
     case 'fading': {   // step 7: hand gone, the butterfly slowly disappears
       restFlap(dt);
       B.y -= dt * 8;
-      B.alpha -= dt / (B.quick ? 0.8 : cfg.fadeSeconds);
+      B.alpha -= dt / cfg.fadeSeconds;
       if (B.alpha <= 0) { B = { active: false }; cooldownUntil = now + cfg.cooldownSeconds * 1000; }
       break;
     }
@@ -1687,7 +1690,7 @@ $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[
 $('btnWall').onclick = () => { memoriseWall(1500); toast('Step out of view. Memorizing the wall...', 2200); };
 $('btnClearCal').onclick = () => { calib = null; saveCalib(); updateMapping(); };
 $('btnSpawn').onclick = testButterfly;
-$('btnReset').onclick = () => { B = { active: false }; leaving = []; paperIsNew = true; holdStart = 0; cooldownUntil = 0; };
+$('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
 $('btnSampler').onclick = () => { if (mode === 'run') { document.body.classList.add('peek'); toggleSampler(); } };
 $('barDone').onclick = () => { saveLayout(); setTool('frame'); };
 $('barReset').onclick = () => { if (mode === 'keystone') outQuad = SCREEN_CORNERS.map(q => q.slice()); calPts = []; };
@@ -1755,18 +1758,17 @@ function frame(now) {
 
   // Step 1: the paper butterfly comes into view and a projected one is born on it, at once
   if (!sampler.on && mode === 'run') {
-    if (flyComp) { if (now - lastFlyAt > 1000) paperIsNew = true; lastFlyAt = now; lastFly = flyComp; areas.push([now, flyComp.count]); }
+    if (flyComp) { lastFlyAt = now; lastFly = flyComp; areas.push([now, flyComp.count]); }
     while (areas.length && now - areas[0][0] > 250) areas.shift();
-    const mayStart = B.active ? paperIsNew : now > cooldownUntil;   // shown again while the last one is still around: the new one takes over
+    const mayStart = !B.active && now > cooldownUntil;   // one butterfly at a time
     if (flyComp && mayStart) {
       holdStart += dt;
       // wait until it is fully in view (its size has stopped changing), but never longer than a second
       const sizes = areas.map(a => a[1]), whole = areas.length > 3 && now - areas[0][0] > 120 && Math.max(...sizes) < Math.min(...sizes) * 1.15;
-      if (holdStart >= cfg.holdSeconds && (whole || holdStart > cfg.holdSeconds + 1)) { if (B.active) leaving.push(Object.assign(B, { mode: 'fading', quick: true })); paperIsNew = false; spawn((flyComp.paper && findItsShadow(flyComp)) || flyComp, now); }
+      if (holdStart >= cfg.holdSeconds && (whole || holdStart > cfg.holdSeconds + 1)) { spawn((flyComp.paper && findItsShadow(flyComp)) || flyComp, now); }
     } else if (!flyComp && now - lastFlyAt > 300) holdStart = Math.max(0, holdStart - dt * 1.5);   // a short gap only costs a little
     holdProgress = cfg.holdSeconds ? Math.min(1, holdStart / cfg.holdSeconds) : 0;
   }
-  if (leaving.length) { const now2 = B, until = cooldownUntil; leaving = leaving.filter(b => { B = b; updateButterfly(dt, now); return B.active; }); B = now2; cooldownUntil = until; }
   if (B.active) updateButterfly(dt, now);
 
   // --- projector image: lit wall + the living shadow butterfly
@@ -1777,10 +1779,7 @@ function frame(now) {
   });
   if (mode !== 'calib') drawPerson();
   drawTestHand();
-  const newest = B;
-  for (const b of [...leaving, B]) {
-    if (!b.active) continue;
-    B = b;
+  if (B.active) {
     lctx.clearRect(0, 0, W, H);
     drawButterfly(lctx);
     const put = (alpha) => {
@@ -1791,7 +1790,6 @@ function frame(now) {
     tint(cfg.colFly); ctx.save(); ctx.clip(framesPath()); put(cfg.shadowAlpha); ctx.restore();
     tint(flyOutColor()); ctx.save(); const out = framesPath(); out.rect(0, 0, W, H); ctx.clip(out, 'evenodd'); put(luma(cfg.colWall) < 100 ? 0.9 : cfg.shadowAlpha); ctx.restore();
   }
-  B = newest;
 
   if (mode === 'calib') drawCalibration();
   if (mode === 'frame' || (mode === 'run' && showMask)) drawOverlay();

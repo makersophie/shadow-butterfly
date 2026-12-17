@@ -22,7 +22,7 @@
   .tabs button.on { color: #fff; box-shadow: inset 0 -2px #4da3ff; }
   .page { display: none; padding: 4px 14px 18px; overflow: auto; } .page.on { display: block; }
   .side h4 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; } .side p { margin: 4px 0 8px; color: #aaa; line-height: 1.5; font-size: 12px; }
-  .side label { display: flex; justify-content: space-between; align-items: center; margin: 9px 0 2px; }
+  .side label { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin: 9px 0 2px; }
   .side input[type=range], .side select { width: 100%; box-sizing: border-box; } .side input[type=color] { width: 46px; height: 26px; padding: 0; border: 0; background: none; }
   .page button, #bar button { margin: 4px 4px 0 0; padding: 6px 10px; border: 0; border-radius: 6px; background: #3a3a3e; color: #fff; font-size: 12px; cursor: pointer; }
   .page button:hover, #bar button:hover { background: #505056; } .page button.on { background: #1f6fd0; }
@@ -42,84 +42,84 @@
 <div id="start">
   <div class="card">
     <h1>Shadow Butterfly</h1>
-    <div>把這個視窗拖到投影機的畫面，牆面淨空，按開始。</div>
-    <div style="margin-top:10px"><code>Enter</code> 全螢幕展示，畫面上不會有任何按鈕。<br><code>Esc</code> 打開左右兩邊的設定面板，再按一次關閉。</div>
-    <button id="startBtn">開始</button>
+    <div>Move this window to the projector, keep the wall clear, then press Start.</div>
+    <div style="margin-top:10px"><code>Enter</code> full-screen show, with no buttons on the wall.<br><code>Esc</code> opens the settings on both sides. Press it again to close them.</div>
+    <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
   </div>
 </div>
 
 <div id="left" class="side">
-  <div class="tabs"><button data-tab="map">位置</button><button data-tab="color">顏色</button><button data-tab="detect">偵測</button></div>
+  <div class="tabs"><button data-tab="map">Position</button><button data-tab="color">Colors</button><button data-tab="detect">Detection</button></div>
   <div class="page" data-page="map">
-    <h4>相框</h4>
-    <p>直接在畫面上拖藍色角點，拉伸到黑框內緣；拖中間可以整個移動。點過的角可用方向鍵微調（Shift 一次 10 格）。</p>
-    <button id="btnFramesReset">重設相框</button>
-    <h4>相框裡的圖片</h4>
-    <div class="drop" data-drop="pic0">框 1：點這裡選圖，或拖進來</div><button data-clear="pic0">清除框 1</button>
-    <div class="drop" data-drop="pic1">框 2：點這裡選圖，或拖進來</div><button data-clear="pic1">清除框 2</button>
-    <h4>投影機與攝影機</h4>
-    <p>先拉正投影範圍，再校正攝影機。</p>
-    <button data-tool="keystone">1. 拉正投影範圍</button><button data-tool="calib">2. 校正攝影機</button>
-    <label>攝影機</label><select id="camSel"></select>
-    <label>左右鏡像（校正前使用）<input type="checkbox" id="mirror"></label>
-    <button id="btnClearCal">清除攝影機校正</button>
-    <p style="margin-top:12px">Tab 暫時藏起面板。</p>
+    <h4>Frames</h4>
+    <p>Drag the blue corners to the inside edge of each picture frame, or drag the middle to move the whole area. Arrow keys nudge the last corner (Shift for bigger steps).</p>
+    <button id="btnFramesReset">Reset frames</button>
+    <h4>Pictures inside the frames</h4>
+    <div class="drop" data-drop="pic0">Frame 1: click to choose, or drop a picture</div><button data-clear="pic0">Clear frame 1</button>
+    <div class="drop" data-drop="pic1">Frame 2: click to choose, or drop a picture</div><button data-clear="pic1">Clear frame 2</button>
+    <h4>Projector and camera</h4>
+    <p>Square up the projection first, then calibrate the camera.</p>
+    <button data-tool="keystone">1. Square up projection</button><button data-tool="calib">2. Calibrate camera</button>
+    <label>Camera</label><select id="camSel"></select>
+    <label>Mirror (before calibrating)<input type="checkbox" id="mirror"></label>
+    <button id="btnClearCal">Clear camera calibration</button>
+    <p style="margin-top:12px">Tab hides the panels for a moment.</p>
   </div>
   <div class="page" data-page="color">
     <div id="colors"></div>
-    <button id="btnColorsReset">恢復預設顏色</button>
-    <p style="margin-top:10px">黑色就是無色，投影機不會打光。</p>
+    <button id="btnColorsReset">Reset colors</button>
+    <p style="margin-top:10px">Black means no light from the projector.</p>
   </div>
   <div class="page" data-page="detect">
-    <h4>空牆</h4>
-    <p>相框或攝影機動過之後，離開畫面再按一次。</p>
-    <button id="btnWall">重新記住空牆</button>
-    <label>顯示偵測輪廓<input type="checkbox" id="showMask"></label>
-    <label>用滑鼠模擬手（按住）<input type="checkbox" id="testHand"></label>
+    <h4>Empty wall</h4>
+    <p>If a frame or the camera moves, step out of view and press this again.</p>
+    <button id="btnWall">Memorize the wall</button>
+    <label>Show detected outlines<input type="checkbox" id="showMask"></label>
+    <label>Use the mouse as a hand (hold)<input type="checkbox" id="testHand"></label>
     <div id="status"></div>
     <div id="slDetect"></div>
-    <h4>訓練樣本</h4>
-    <button id="btnSampler">存影子樣本</button>
+    <h4>Training samples</h4>
+    <button id="btnSampler">Save shadow samples</button>
   </div>
 </div>
 <div id="right" class="side">
-  <div class="tabs"><button data-tab="person">人物</button><button data-tab="fly">蝴蝶</button></div>
+  <div class="tabs"><button data-tab="person">Person</button><button data-tab="fly">Butterfly</button></div>
   <div class="page" data-page="person">
-    <h4>圖片</h4>
-    <div class="drop" data-drop="person">放入人物圖片：點這裡，或拖進來</div>
-    <p>用去背圖或單色背景的照片，會變成剪影。</p>
-    <button data-clear="person">用內建人物</button>
-    <h4>骨架</h4>
-    <button id="btnBones">調整骨架</button><button id="btnBonesReset">重設骨架</button>
+    <h4>Picture</h4>
+    <div class="drop" data-drop="person">Click to choose a person, or drop a picture</div>
+    <p>Use a cut-out or a photo on a plain background. It becomes a silhouette.</p>
+    <button data-clear="person">Use built-in person</button>
+    <h4>Skeleton</h4>
+    <button id="btnBones">Edit skeleton</button><button id="btnBonesReset">Reset skeleton</button>
     <div id="boneTools" style="display:none">
-      <button data-pose="rest">平常姿勢</button><button data-pose="reach">伸手姿勢</button>
-      <p>拖橘色關節點。拖身體左右移動，滾輪改變大小。</p>
+      <button data-pose="rest">Resting pose</button><button data-pose="reach">Reaching pose</button>
+      <p>Drag the orange joints. Drag the body to move it left or right, and scroll to resize.</p>
     </div>
-    <div id="imgArmRow"><label>圖片的手臂會動<input type="checkbox" id="imgArm"></label>
-      <p>打開後，在平常姿勢把肩、肘、手對到圖片的手臂上，再到伸手姿勢拖出要伸到哪裡。</p></div>
-    <div id="hairRow"><label>髮型</label>
-      <select id="hairSel"><option value="short">短髮</option><option value="bob">鮑伯頭</option><option value="long">長髮</option><option value="bun">包頭</option></select></div>
-    <h4>外型</h4>
+    <div id="imgArmRow"><label>Move the arm in the picture<input type="checkbox" id="imgArm"></label>
+      <p>In the resting pose, place the shoulder, elbow and hand on the arm in your picture. Then switch to the reaching pose and drag the hand to where it should reach.</p></div>
+    <div id="hairRow"><label>Hair</label>
+      <select id="hairSel"><option value="short">Short</option><option value="bob">Bob</option><option value="long">Long</option><option value="bun">Bun</option></select></div>
+    <h4>Look</h4>
     <div id="slPerson"></div>
-    <label>顯示人物<input type="checkbox" id="showPerson"></label>
+    <label>Show the person<input type="checkbox" id="showPerson"></label>
   </div>
   <div class="page" data-page="fly">
-    <h4>圖片</h4>
-    <div class="drop" data-drop="fly">放入蝴蝶圖片：點這裡，或拖進來</div>
-    <button data-clear="fly">用內建蝴蝶</button>
-    <label>形狀來源</label>
-    <select id="shapeMode"><option value="preset">上面這隻</option><option value="detected">照紙蝴蝶的影子</option></select>
-    <h4>骨架</h4>
+    <h4>Picture</h4>
+    <div class="drop" data-drop="fly">Click to choose a butterfly, or drop a picture</div>
+    <button data-clear="fly">Use built-in butterfly</button>
+    <label>Shape</label>
+    <select id="shapeMode"><option value="preset">This butterfly</option><option value="detected">Trace the paper butterfly’s shadow</option></select>
+    <h4>Skeleton</h4>
     <canvas id="flyPreview" width="520" height="340"></canvas>
-    <p>上下拖橘線，對到前翅和後翅的分界；藍線之間是不會動的身體。</p>
+    <p>Drag the orange line to where the front and back wings meet. The body between the blue lines stays still.</p>
     <div id="slRig"></div>
-    <h4>飛行</h4>
-    <button id="btnSpawn">放一隻出來</button><button id="btnReset">收回</button>
+    <h4>Flight</h4>
+    <button id="btnSpawn">Release one</button><button id="btnReset">Remove</button>
     <div id="slFly"></div>
   </div>
 </div>
-<div id="bar"><span id="barText"></span><button id="barReset">重設</button><button id="barDone">完成</button></div>
+<div id="bar"><span id="barText"></span><button id="barReset">Reset</button><button id="barDone">Done</button></div>
 <div id="hint"></div>
 <input type="file" id="pickFile" accept="image/*" style="display:none">
 
@@ -151,16 +151,16 @@ const DEFAULTS = {
   mirror: true, cameraId: ''
 };
 const SLIDERS = {   // by place in the panels
-  slPerson: [['personScale', '大小', 0.3, 2, 0.01], ['personWidth', '身體寬度', 0.6, 1.5, 0.01], ['headScale', '頭的大小', 0.7, 1.4, 0.01],
-    ['personShift', '左右位置', -0.6, 0.6, 0.01], ['armWidth', '圖片手臂的粗細', 20, 160, 1], ['personAlpha', '濃度', 0.2, 1, 0.05]],
-  slRig: [['flyBody', '身體寬度', 0.04, 0.5, 0.01], ['flySplit', '翅膀分界', -0.4, 0.4, 0.01], ['flyAngle', '旋轉圖片', -180, 180, 1],
-    ['wingOpen', '翅膀抬起幅度', 20, 85, 1], ['flapSpeed', '拍翅速度', 0.3, 2.5, 0.05]],
-  slFly: [['presetSize', '大小', 0.04, 0.4, 0.01], ['butterflyScale', '整體倍率', 0.3, 2.5, 0.05], ['farSize', '停在相框時的大小', 0.03, 0.5, 0.01],
-    ['flySpeed', '飛行速度', 100, 900, 10], ['frameStaySeconds', '在相框停留（秒）', 0, 60, 1], ['shadowAlpha', '濃度', 0.1, 1, 0.01], ['softness', '模糊', 0, 12, 0.5]],
-  slDetect: [['darkRatio', '影子靈敏度', 0.2, 0.95, 0.01], ['minBlob', '最小蝴蝶影子', 20, 1600, 1], ['minHand', '最小手影', 40, 2400, 1],
-    ['holdSeconds', '舉多久才觸發（秒）', 1, 10, 0.5], ['handLostSeconds', '手離開的判定（秒）', 0.2, 3, 0.1], ['fadeSeconds', '消失時間（秒）', 0.5, 8, 0.5], ['cooldownSeconds', '下一隻的間隔（秒）', 0, 15, 0.5]]
+  slPerson: [['personScale', 'Size', 0.3, 2, 0.01], ['personWidth', 'Body width', 0.6, 1.5, 0.01], ['headScale', 'Head size', 0.7, 1.4, 0.01],
+    ['personShift', 'Left / right', -0.6, 0.6, 0.01], ['armWidth', 'Arm thickness (picture)', 20, 160, 1], ['personAlpha', 'Darkness', 0.2, 1, 0.05]],
+  slRig: [['flyBody', 'Body width', 0.04, 0.5, 0.01], ['flySplit', 'Wing split', -0.4, 0.4, 0.01], ['flyAngle', 'Rotate picture', -180, 180, 1],
+    ['wingOpen', 'Wing lift', 20, 85, 1], ['flapSpeed', 'Wingbeat speed', 0.3, 2.5, 0.05]],
+  slFly: [['presetSize', 'Size', 0.04, 0.4, 0.01], ['butterflyScale', 'Overall scale', 0.3, 2.5, 0.05], ['farSize', 'Size at the frame', 0.03, 0.5, 0.01],
+    ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Time at the frame (s)', 0, 60, 1], ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
+  slDetect: [['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Smallest butterfly shadow', 20, 1600, 1], ['minHand', 'Smallest hand shadow', 40, 2400, 1],
+    ['holdSeconds', 'Hold time to trigger (s)', 1, 10, 0.5], ['handLostSeconds', 'Hand-gone delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5], ['cooldownSeconds', 'Wait before the next one (s)', 0, 15, 0.5]]
 };
-const COLORS = [['colFrame1', '框 1 底色'], ['colFrame2', '框 2 底色'], ['colWall', '框外'], ['colPerson', '人物'], ['colFly', '蝴蝶（框內）'], ['colFlyOut', '蝴蝶（框外）']];
+const COLORS = [['colFrame1', 'Frame 1'], ['colFrame2', 'Frame 2'], ['colWall', 'Outside the frames'], ['colPerson', 'Person'], ['colFly', 'Butterfly (inside)'], ['colFlyOut', 'Butterfly (outside)']];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
@@ -655,13 +655,13 @@ function usePresetImage(file) {
   readImage(file, img => { presetShape = silhouetteFromImage(img); keepImage('sb_shape', presetShape.toDataURL('image/png')); cfg.shapeMode = 'preset'; cfg.flySplit = 0; cfg.flyAngle = 0; changed(); });
 }
 function readImage(file, done) {
-  if (!file || !file.type.startsWith('image/')) { toast('這不是圖片檔。'); return; }
+  if (!file || !file.type.startsWith('image/')) { toast('That is not an image file.'); return; }
   const img = new Image(), url = URL.createObjectURL(file);
   img.onload = () => { done(img); URL.revokeObjectURL(url); };
-  img.onerror = () => toast('這張圖片打不開。');
+  img.onerror = () => toast('That picture could not be opened.');
   img.src = url;
 }
-function keepImage(key, url) { if (!save(key, url)) toast('圖片可以用，但瀏覽器空間不夠，重新整理後要再放一次。'); }
+function keepImage(key, url) { if (!save(key, url)) toast('The picture works, but the browser is out of space. Add it again after a reload.'); }
 // preset shape -> sprite at the preset size, turned upright (wings left-right) like a traced shadow
 function presetSprite(blob, size = W * cfg.presetSize) {
   const src = presetShape;
@@ -938,14 +938,14 @@ const personHand = () => !personShape ? fingerPerch(PS.arm) : bodyToFig(cfg.imgA
 function joints() {
   const J = (name, at, set) => ({ name, at, set });
   if (personShape) {
-    if (!cfg.imgArm) return [J('蝴蝶停這裡', imgPose.perch, p => { imgPose.perch = p; })];
-    if (editPose === 'reach') return [J('手伸到這裡', PS.arm.hand, p => { imgPose.reach = p; })];
-    return [['sh', '肩'], ['el', '肘'], ['ha', '手']].map(([k, n]) => J(n, imgPose[k], p => { imgPose[k] = p; }));
+    if (!cfg.imgArm) return [J('Butterfly lands here', imgPose.perch, p => { imgPose.perch = p; })];
+    if (editPose === 'reach') return [J('Hand reaches here', PS.arm.hand, p => { imgPose.reach = p; })];
+    return [['sh', 'Shoulder'], ['el', 'Elbow'], ['ha', 'Hand']].map(([k, n]) => J(n, imgPose[k], p => { imgPose[k] = p; }));
   }
-  return [J('頭', pose.head, p => { pose.head = p; }),
-    ...[['shL', '肩'], ['elL', '肘'], ['haL', '手'], ['shR', '肩']].map(([k, n]) => J(n, pose[k], p => { pose[k] = p; })),
-    J('肘', PS.arm.elbow, p => { const h = PS.arm.hand.slice(); pose.upper = Math.max(20, dist(pose.shR, p)); pose.fore = Math.max(20, dist(p, h)); pose.bend = cross(pose.shR, h, p); }),
-    J('手', PS.arm.hand, p => { pose[editPose] = p; })];
+  return [J('Head', pose.head, p => { pose.head = p; }),
+    ...[['shL', 'Shoulder'], ['elL', 'Elbow'], ['haL', 'Hand'], ['shR', 'Shoulder']].map(([k, n]) => J(n, pose[k], p => { pose[k] = p; })),
+    J('Elbow', PS.arm.elbow, p => { const h = PS.arm.hand.slice(); pose.upper = Math.max(20, dist(pose.shR, p)); pose.fore = Math.max(20, dist(p, h)); pose.bend = cross(pose.shR, h, p); }),
+    J('Hand', PS.arm.hand, p => { pose[editPose] = p; })];
 }
 function drawJoints() {
   const Hq = personH(); if (!Hq || !PS.arm) return;
@@ -1123,8 +1123,8 @@ function changed() { save('sb3_cfg', cfg); syncUI(); }
 function setTool(m) {
   mode = m; calPts = []; drag = null; sel = null;
   document.body.classList.toggle('tool', m === 'keystone' || m === 'calib');   // these use the corners of the screen: panels out of the way
-  if (m === 'keystone') { $('barText').textContent = '拖四個紅點，讓格線在牆上看起來方正。點過的角可用方向鍵微調。'; if (!outQuad) outQuad = SCREEN_CORNERS.map(q => q.slice()); }
-  if (m === 'calib') $('barText').textContent = '在中間的攝影機畫面裡，依 1、2、3、4 的順序點牆上的四個紅點。';
+  if (m === 'keystone') { $('barText').textContent = 'Drag the four red dots until the grid looks square on the wall. Arrow keys nudge the last dot.'; if (!outQuad) outQuad = SCREEN_CORNERS.map(q => q.slice()); }
+  if (m === 'calib') $('barText').textContent = 'In the camera view in the middle, click the four red dots on the wall in order: 1, 2, 3, 4.';
   if (m === 'frame' || m === 'bones') { PS.walk = null; PS.slide = 0; B = { active: false }; holdStart = 0; }
   if (m === 'run') memoriseWall(800);
   syncUI();
@@ -1190,7 +1190,7 @@ canvas.addEventListener('mousedown', e => {
     const r = pipRect(), nx = (vx - r.x) / r.w, ny = (vy - r.y) / r.h;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
-    if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast('校正完成。把手伸進光裡，輪廓線要貼著手的影子。', 6000); }
+    if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast('Calibrated. Reach into the light: the outline should follow your hand’s shadow.', 6000); }
   } else if (mode === 'bones') {
     const Hq = personH(), J = joints(), i = J.findLastIndex(j => { const [x, y] = figToScreen(Hq, bodyToFig(j.at)); return Math.hypot(x - vx, y - vy) < 18; });
     const b = screenToBody(vx, vy);
@@ -1252,7 +1252,7 @@ window.addEventListener('drop', e => {   // on a box in the panels, or straight 
   const f = e.dataTransfer.files[0], box = e.target.closest?.('.drop'); if (!f) return;
   const [vx, vy] = toVirt(e.clientX, e.clientY), i = frames.findIndex(q => inPoly(q, vx / W, vy / H));
   if (box) TAKE[box.dataset.drop](f); else if (e.target === canvas && i >= 0) TAKE['pic' + i](f);
-  else toast('把圖片拖到面板的虛線框，或直接拖到相框上。');
+  else toast('Drop the picture on a dashed box in the panels, or straight onto a frame.');
 });
 
 // ---------------------------------------------------------------------------
@@ -1289,7 +1289,7 @@ function testButterfly() { if (mode !== 'run') mode === 'bones' ? setTool('frame
 const camSel = $('camSel'), statusEl = $('status');
 for (const [id, rows] of Object.entries(SLIDERS)) $(id).innerHTML = rows.map(([key, label, min, max, step]) =>
   `<label><span>${label}</span><span id="v_${key}"></span></label><input type="range" data-key="${key}" min="${min}" max="${max}" step="${step}">`).join('');
-$('colors').innerHTML = COLORS.map(([key, label]) => `<label>${label}<span>${key.startsWith('colFrame') || key === 'colWall' ? `<button data-dark="${key}">無色</button> ` : ''}<input type="color" data-color="${key}"></span></label>`).join('');
+$('colors').innerHTML = COLORS.map(([key, label]) => `<label>${label}<span>${key.startsWith('colFrame') || key === 'colWall' ? `<button data-dark="${key}">Off</button> ` : ''}<input type="color" data-color="${key}"></span></label>`).join('');
 document.querySelectorAll('[data-key]').forEach(i => {
   i.addEventListener('input', () => { cfg[i.dataset.key] = parseFloat(i.value); changed(); });
   i.addEventListener('change', () => i.blur());
@@ -1305,11 +1305,11 @@ for (const id of ['hairSel', 'shapeMode']) $(id).onchange = (e) => { cfg[id === 
 for (const id of ['mirror', 'imgArm', 'showPerson']) $(id).onchange = (e) => { cfg[id] = e.target.checked; e.target.blur(); changed(); if (id === 'mirror') updateMapping(); if (id === 'imgArm') { editPose = 'rest'; setTool('bones'); } };
 $('showMask').onchange = (e) => { showMask = e.target.checked; e.target.blur(); };
 $('testHand').onchange = (e) => { testHand = e.target.checked; e.target.blur(); };
-camSel.onchange = async () => { cfg.cameraId = camSel.value; changed(); try { await startCamera(cfg.cameraId); } catch { toast('這支攝影機打不開。'); } };
+camSel.onchange = async () => { cfg.cameraId = camSel.value; changed(); try { await startCamera(cfg.cameraId); } catch { toast('That camera could not be opened.'); } };
 $('btnBones').onclick = () => setTool(mode === 'bones' ? 'frame' : 'bones');
 $('btnBonesReset').onclick = () => { if (personShape) imgPose = defaultImgPose(); else pose = structuredClone(DEFAULT_POSE); saveLayout(); };
 $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[i] = structuredClone(f); }); useFrame(cur); saveLayout(); };
-$('btnWall').onclick = () => { memoriseWall(1500); toast('離開畫面，正在記住空牆⋯', 2200); };
+$('btnWall').onclick = () => { memoriseWall(1500); toast('Step out of view. Memorizing the wall...', 2200); };
 $('btnClearCal').onclick = () => { calib = null; save('sb_calib', null); updateMapping(); };
 $('btnSpawn').onclick = testButterfly;
 $('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
@@ -1494,12 +1494,12 @@ function drawOverlay() {
   ctx.strokeStyle = '#06f'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.moveTo(px - 16, py); ctx.lineTo(px + 16, py); ctx.moveTo(px, py - 16); ctx.lineTo(px, py + 16); ctx.stroke();
   ctx.fillStyle = luma(cfg.colWall) < 128 ? '#fff' : '#000'; ctx.font = '16px system-ui';
-  const msg = !refReady ? '正在記住空牆，請離開畫面⋯' : !B.active && holdProgress > 0 ? `蝴蝶 ${(holdProgress * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds} 秒` : '';
+  const msg = !refReady ? 'Memorizing the wall. Please step out of view...' : !B.active && holdProgress > 0 ? `Butterfly ${(holdProgress * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds} s` : '';
   if (msg) ctx.fillText(msg, W / 2 - 100, H - 20);
 }
 function updateStatus() {
-  const t = `攝影機：${video.videoWidth ? (calib ? '已校正' : '還沒校正') : '沒有畫面'}\n空牆：${refReady ? '已記住' : '正在記⋯'}\n` +
-    `手影：${handComp ? handComp.count + ' 格' : '沒有'}\n蝴蝶影子：${flyComp ? flyComp.count + ' 格' : '沒有'}`;
+  const t = `Camera: ${video.videoWidth ? (calib ? 'calibrated' : 'not calibrated') : 'no picture'}\nWall: ${refReady ? 'memorized' : 'memorizing...'}\n` +
+    `Hand shadow: ${handComp ? handComp.count + ' cells' : 'none'}\nButterfly shadow: ${flyComp ? flyComp.count + ' cells' : 'none'}`;
   if (statusEl.textContent !== t) statusEl.textContent = t;
 }
 
@@ -1516,11 +1516,11 @@ document.getElementById('startBtn').onclick = async () => {
     catch (camErr) { console.warn('No camera, running without shadow detection:', camErr); }
     document.getElementById('start').style.display = 'none';
     resize();
-    toast('按 Esc 打開設定面板', 2500);
+    toast('Press Esc to open the settings', 2500);
     memoriseWall(3200);
     requestAnimationFrame(t => { lastT = t; frame(t); });
   } catch (e) {
-    err.textContent = '無法開始：' + e.message;
+    err.textContent = 'Could not start: ' + e.message;
   }
 };
 </script>

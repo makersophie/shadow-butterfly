@@ -29,6 +29,7 @@
   .side input[type=number] { width: 62px; flex: none; box-sizing: border-box; padding: 5px; border: 1px solid #666; border-radius: 5px; background: #111; color: #fff; font-size: 13px; }
   #rules select { width: 84px; flex: none; } #rules label { margin: 11px 0; line-height: 1.35; }
   .drop { border: 1px dashed #777; border-radius: 8px; padding: 12px 8px; margin: 6px 0; text-align: center; color: #ccc; cursor: pointer; } .drop.over { border-color: #4da3ff; background: #1b2c40; }
+  #camView { width: 100%; margin-top: 8px; border-radius: 8px; background: #000; display: block; }
   #flyPreview { width: 100%; background: #e6e6e6; border-radius: 8px; cursor: ns-resize; display: block; }
   #status { white-space: pre-line; color: #9f9; font-size: 12px; line-height: 1.6; margin-top: 10px; }
   #bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: none; align-items: center; gap: 8px; color: #fff; background: rgba(22,22,24,.94); padding: 8px 14px; border-radius: 8px; z-index: 6; font-size: 13px; max-width: 60vw; }
@@ -54,16 +55,19 @@
 <div id="left" class="side">
   <div class="tabs"><button data-tab="map">Position</button><button data-tab="rules">Rules</button><button data-tab="color">Colors</button><button data-tab="detect">Detection</button></div>
   <div class="page" data-page="map">
+    <h4>Camera</h4>
+    <select id="camSel"></select>
+    <video id="camView" playsinline muted></video>
+    <p id="camNote"></p>
     <h4>Frames</h4>
     <p>Drag the blue corners to the inside edge of each picture frame, or drag the middle to move the whole area. Arrow keys nudge the last corner (Shift for bigger steps).</p>
     <button id="btnFramesReset">Reset frames</button>
     <h4>Pictures inside the frames</h4>
     <div class="drop" data-drop="pic0">Frame 1: click to choose, or drop a picture</div><button data-clear="pic0">Clear frame 1</button>
     <div class="drop" data-drop="pic1">Frame 2: click to choose, or drop a picture</div><button data-clear="pic1">Clear frame 2</button>
-    <h4>Projector and camera</h4>
+    <h4>Line up projector and camera</h4>
     <p>Square up the projection first, then calibrate the camera.</p>
     <button data-tool="keystone">1. Square up projection</button><button data-tool="calib">2. Calibrate camera</button>
-    <label>Camera</label><select id="camSel"></select>
     <label>Mirror (before calibrating)<input type="checkbox" id="mirror"></label>
     <button id="btnClearCal">Clear camera calibration</button>
     <p style="margin-top:12px">Tab hides the panels for a moment.</p>
@@ -179,7 +183,8 @@ function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); 
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 if (!cfg.rulesV1) { cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.rulesV1 = true; save('sb3_cfg', cfg); }   // one-time: take over the new timing rules
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
-let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
+const calibs = load('sb_calibs', {});   // camera id -> calibration
+let calib = null;    // of the camera in use: {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 // the two picture frames on the wall: [[x,y] x4] normalised screen coords TL, TR, BR, BL
 const DEFAULT_FRAMES = [[[0.18, 0.2], [0.40, 0.2], [0.40, 0.5], [0.18, 0.5]], [[0.52, 0.38], [0.72, 0.38], [0.72, 0.8], [0.52, 0.8]]];
 const frames = load('sb_frames', null) || (() => {   // first time: keep the single frame placed with an earlier version
@@ -302,19 +307,32 @@ function memoriseWall(delayMs = 300) {
 window.addEventListener('resize', resize);
 
 async function startCamera(id) {
-  if (stream) stream.getTracks().forEach(t => t.stop());
   const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: id ? { deviceId: { exact: id }, ...size } : size });
-  video.srcObject = stream;
-  await video.play();
+  const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: id ? { deviceId: { exact: id }, ...size } : size });
+  if (stream) stream.getTracks().forEach(t => t.stop());   // only once the new one works
+  stream = next;
+  stream.getVideoTracks()[0].onended = () => { toast('The camera was disconnected. Choose another one under Position.', 6000); listCameras(); };
+  video.srcObject = $('camView').srcObject = stream;
+  await video.play(); $('camView').play().catch(() => {});
   PW = 640; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 360;
   proc.width = PW; proc.height = PH;
-  rebuildSampling();
+  // every camera keeps its own calibration
+  const key = cameraId(), old = load('sb_calib', null);
+  if (old) { calibs[key] = old; save('sb_calibs', calibs); save('sb_calib', null); }   // made with an earlier version
+  calib = calibs[key] || null;
+  updateMapping();
   memoriseWall(1500);
-  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  const current = stream.getVideoTracks()[0].getSettings().deviceId;
-  camSel.innerHTML = devices.map((d, i) => `<option value="${d.deviceId}" ${d.deviceId === current ? 'selected' : ''}>${d.label || 'Camera ' + (i + 1)}</option>`).join('');
+  await listCameras();
 }
+const cameraId = () => stream?.getVideoTracks()[0]?.getSettings().deviceId || '';
+function saveCalib() { if (calib) calibs[cameraId()] = calib; else delete calibs[cameraId()]; save('sb_calibs', calibs); showCameraNote(); }
+async function listCameras() {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'), now = cameraId();
+  camSel.replaceChildren(...devices.map((d, i) => new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, d.deviceId === now)));
+  showCameraNote();
+}
+function showCameraNote() { $('camNote').textContent = !stream ? 'No camera is open.' : calib ? 'This camera is calibrated.' : 'This camera is not calibrated yet. Use step 2 below.'; }
+navigator.mediaDevices?.addEventListener?.('devicechange', listCameras);   // plugged in or unplugged
 
 // Cells covered by the butterfly the program itself is drawing: the camera sees our own
 // projected shadow there, so we keep the previous reading instead of trusting the camera.
@@ -1211,7 +1229,7 @@ canvas.addEventListener('mousedown', e => {
     const r = pipRect(), nx = (vx - r.x) / r.w, ny = (vy - r.y) / r.h;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
-    if (calPts.length === 4) { calib = { cam: calPts }; save('sb_calib', calib); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast('Calibrated. Reach into the light: the outline should follow your hand’s shadow.', 6000); }
+    if (calPts.length === 4) { calib = { cam: calPts }; saveCalib(); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast('Calibrated. Reach into the light: the outline should follow your hand’s shadow.', 6000); }
   } else if (mode === 'bones') {
     const Hq = personH(), J = joints(), i = J.findLastIndex(j => { const [x, y] = figToScreen(Hq, bodyToFig(j.at)); return Math.hypot(x - vx, y - vy) < 18; });
     const b = screenToBody(vx, vy);
@@ -1334,12 +1352,15 @@ for (const id of ['hairSel', 'shapeMode']) $(id).onchange = (e) => { cfg[id === 
 for (const id of ['mirror', 'imgArm', 'showPerson']) $(id).onchange = (e) => { cfg[id] = e.target.checked; e.target.blur(); changed(); if (id === 'mirror') updateMapping(); if (id === 'imgArm') { editPose = 'rest'; setTool('bones'); } };
 $('showMask').onchange = (e) => { showMask = e.target.checked; e.target.blur(); };
 $('testHand').onchange = (e) => { testHand = e.target.checked; e.target.blur(); };
-camSel.onchange = async () => { cfg.cameraId = camSel.value; changed(); try { await startCamera(cfg.cameraId); } catch { toast('That camera could not be opened.'); } };
+camSel.onchange = async () => {
+  const id = camSel.value; camSel.blur();
+  try { await startCamera(id); cfg.cameraId = id; changed(); } catch { toast('That camera could not be opened. Another app may be using it.'); listCameras(); }
+};
 $('btnBones').onclick = () => setTool(mode === 'bones' ? 'frame' : 'bones');
 $('btnBonesReset').onclick = () => { if (personShape) imgPose = defaultImgPose(); else pose = structuredClone(DEFAULT_POSE); saveLayout(); };
 $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[i] = structuredClone(f); }); useFrame(cur); saveLayout(); };
 $('btnWall').onclick = () => { memoriseWall(1500); toast('Step out of view. Memorizing the wall...', 2200); };
-$('btnClearCal').onclick = () => { calib = null; save('sb_calib', null); updateMapping(); };
+$('btnClearCal').onclick = () => { calib = null; saveCalib(); updateMapping(); };
 $('btnSpawn').onclick = testButterfly;
 $('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
 $('btnSampler').onclick = () => { if (mode === 'run') { document.body.classList.add('peek'); toggleSampler(); } };

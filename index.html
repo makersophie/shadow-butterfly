@@ -90,7 +90,7 @@
     <button id="btnSeenWindow">Open in its own window</button>
     <h4>Paper butterfly</h4>
     <label>Find it by</label>
-    <select id="findBy"><option value="color">Its color</option><option value="shadow">Its shadow or outline</option></select>
+    <select id="findBy"><option value="color">The paper itself</option><option value="shadow">Only its shadow</option></select>
     <div id="colorTools">
       <label>Color of the paper<input type="color" id="flyColor"></label>
       <button id="btnPick">Pick it from the camera picture</button>
@@ -178,7 +178,7 @@ const DEFAULTS = {
   personScale: 1, personWidth: 1, headScale: 1, personShift: 0, hair: 'bob',   // the framed person
   wingOpen: 75, flapSpeed: 1,   // butterfly wings: how far they lift (degrees), how fast they beat
   farSize: 0.12,           // butterfly wingspan at the frame, as a fraction of the frame's height (distance)
-  findBy: 'color', flyColor: '#f07a1a', hueRange: 20, minSat: 0.6, skinColor: '#ffbf95', skinRange: 24, skinSat: 0.2,   // the paper butterfly: found by its color (or by its shadow)
+  findBy: 'color', brightBy: 1.25, flyColor: '#f07a1a', hueRange: 20, minSat: 0.6, skinColor: '#ffbf95', skinRange: 24, skinSat: 0.2,   // the paper butterfly: found by its color (or by its shadow)
   mirror: true, cameraId: ''
 };
 const SLIDERS = {   // by place in the panels
@@ -188,7 +188,7 @@ const SLIDERS = {   // by place in the panels
     ['wingOpen', 'Wing lift', 20, 85, 1], ['flapSpeed', 'Wingbeat speed', 0.3, 2.5, 0.05], ['turnSpeed', 'Turning speed', 0.3, 8, 0.1]],
   slFly: [['presetSize', 'Size', 0.04, 0.4, 0.01], ['butterflyScale', 'Overall scale', 0.3, 2.5, 0.05], ['farSize', 'Size at the frame', 0.03, 0.5, 0.01],
     ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
-  slColor: [['hueRange', 'Range of shades', 4, 60, 1], ['minSat', 'How strong the color must be', 0.15, 0.95, 0.01]],
+  slColor: [['brightBy', 'Brighter than the wall by', 1.05, 2, 0.01], ['hueRange', 'Range of shades', 4, 60, 1], ['minSat', 'How strong the color must be', 0.1, 0.95, 0.01]],
   slSkin: [['skinRange', 'Range of shades', 6, 60, 1], ['skinSat', 'How strong the color must be', 0.08, 0.6, 0.01]],
   slDetect: [['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Smallest butterfly shadow', 20, 1600, 1], ['minHand', 'Smallest hand shadow', 40, 2400, 1],
     ['handLostSeconds', 'Hand-gone delay (s)', 0.2, 3, 0.1], ['cooldownSeconds', 'Wait before the next one (s)', 0, 15, 0.5]]
@@ -266,7 +266,7 @@ let outQuad = load('sb_outQuad', null);   // [[x,y] x4] normalised display corne
 const video = document.getElementById('video');
 const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
-let W = 0, H = 0, PW = 640, PH = 360;
+let W = 0, H = 0, PW = 960, PH = 540;
 const GW = 400; let GH = 225, cellW = 1, cellH = 1;   // detection grid (finer = smoother shapes)
 const OPEN_R = 2;   // how thin a line must be to be ignored (cells)
 let sampleIdx, zone, border, darkWall, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
@@ -336,7 +336,7 @@ async function startCamera(id) {
   stream.getVideoTracks()[0].onended = () => { toast('The camera was disconnected. Choose another one under Position.', 6000); listCameras(); };
   video.srcObject = $('camView').srcObject = stream;
   await video.play(); $('camView').play().catch(() => {});
-  PW = 640; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 360;
+  PW = 960; PH = Math.round(PW * video.videoHeight / video.videoWidth) || 360;
   proc.width = PW; proc.height = PH;
   // every camera keeps its own calibration
   const key = cameraId(), old = load('sb_calib', null);
@@ -403,6 +403,7 @@ function readShadows(now) {
     if (q.length > 50) gain = Math.min(4, Math.max(0.25, q.sort((a, b) => a - b)[q.length >> 1]));
   }
   readColor(d);
+  if (cfg.findBy === 'color') findThings(d, gain); else things = [];
   const capturing = !refReady && now >= refCaptureAt && mode === 'run';
   for (let i = 0; i < raw.length; i++) {
     const p = sampleIdx[i];
@@ -420,7 +421,7 @@ function readShadows(now) {
   }
   if (capturing && ++refFrames >= REF_FRAMES) {
     for (let i = 0; i < ref.length; i++) ref[i] = refAcc[i] / REF_FRAMES;
-    markDarkWall();
+    markDarkWall(); backFor = null;
     refReady = true;
   }
   prevRaw.set(raw);
@@ -486,12 +487,16 @@ function findShadows() {
   }
   let hand = null; const loose = [], held = [];
   for (const c of comps) {
+    if (cfg.findBy === 'color' && mask[c.cells[0]] === 2) continue;   // bright things are judged in the camera picture
     if (c.edge) { if (c.count >= cfg.minHand) { held.push(c); if (!hand || c.count > hand.count) hand = c; } }
     else if (c.count >= cfg.minBlob) (c.cut ? held : loose).push(c);
   }
-  const fly = cfg.findBy === 'color' ? findColor() : findButterfly(loose, held);
+  const fly = cfg.findBy === 'color' ? (findPaper() ? paperOnWall(paper) : null) : findButterfly(loose, held);
   shapesSeen = comps;
-  const skin = findSkin(); if (skin) hand = skin;
+  // skin color is only needed where a hand does not light up: a wall already as bright as the camera can show, or no beam on the wall
+  const skin = cfg.findBy === 'color' && wallTop * cfg.brightBy < 245 && wallMid > wallTop * 0.6 ? null : findSkin(); if (skin) lastSkin = skin;
+  if (cfg.findBy === 'color' && fly) hand = null;   // only the shadow of the paper, its stick and the hand on it
+  else if (!hand) hand = (cfg.findBy === 'color' && findBrightHand()) || skin;   // its shadow comes first: that is what people see on the wall
   return { hand, fly };
 }
 // ---------------------------------------------------------------------------
@@ -509,6 +514,7 @@ let colorRaw = new Uint8Array(0), colorMask = new Uint8Array(0), wallRGB = [128,
 function hueSat(r, g, b) { const hi = Math.max(r, g, b), lo = Math.min(r, g, b), c = hi - lo; if (c <= 0) return [0, 0]; const h = hi === r ? ((g - b) / c + 6) % 6 : hi === g ? (b - r) / c + 2 : (r - g) / c + 4; return [h * 60, c / hi]; }
 const hexRGB = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 function readColor(d) {
+  if (learning) learnFrame(d);
   const N = raw.length; if (colorRaw.length !== N) { colorRaw = new Uint8Array(N); colorMask = new Uint8Array(N); satNow = new Float32Array(N); satRef = new Float32Array(N); chrX = new Float32Array(N); chrY = new Float32Array(N); skinRaw = new Uint8Array(N); skinMask = new Uint8Array(N); }
   const q = [[], [], []];
   for (let i = 17; i < N; i += 41) { const p = sampleIdx[i]; if (p < 0 || covered[i] || zone[i] || darkWall[i]) continue; for (let k = 0; k < 3; k++) q[k].push(d[p + k]); }
@@ -516,6 +522,8 @@ function readColor(d) {
   const [skinHue] = hueSat(...hexRGB(cfg.skinColor));
   const [want] = hueSat(...hexRGB(cfg.flyColor)), [wr, wg, wb] = wallRGB, floor = Math.max(24, Math.max(wr, wg, wb) * 0.15);
   // a projected butterfly in the color of the paper must not be taken for the paper
+  const near = (c) => { if (!c) return () => false; const r = (Math.sqrt(c.count) * 1.1 + 6) ** 2; return (i) => (i % GW - c.mx) ** 2 + (((i / GW) | 0) - c.my) ** 2 < r; };
+  const T = performance.now(), nearFly = near(T - lastFlyAt < 700 && lastFly?.color ? lastFly : null), nearHand = near(T - handSeenAt < 700 && lastSkin ? lastSkin : null);
   const clash = B.active && [cfg.colFly, flyOutColor()].some(c => { const [h, t] = hueSat(...hexRGB(c)), o = Math.abs(h - want); return t > 0.2 && Math.min(o, 360 - o) < 45; });
   for (let i = 0; i < N; i++) {
     const p = sampleIdx[i]; colorRaw[i] = skinRaw[i] = 0; satNow[i] = 0; if (p < 0 || covered[i]) continue;
@@ -523,14 +531,17 @@ function readColor(d) {
     const [h, t] = hueSat(d[p] / wr, d[p + 1] / wg, d[p + 2] / wb); satNow[i] = t;
     // skin: its color, and clearly different from what is on the empty wall there (the paper in the frames is warm too)
     const cx = t * Math.cos(h * 0.0174533), cy = t * Math.sin(h * 0.0174533);
-    if (!refReady || Number.isNaN(chrX[i])) { chrX[i] = cx; chrY[i] = cy; }   // not seen before (the dark person stood there): learn it now
+    const lit = zone[i] === 0 || Math.max(d[p] / wr, d[p + 1] / wg, d[p + 2] / wb) > 0.5;
+    if (!refReady || Number.isNaN(chrX[i])) { chrX[i] = lit ? cx : NaN; chrY[i] = cy; }   // not seen before (the dark person stood there): learn it once it is lit
     else {
       const far = Math.hypot(cx - chrX[i], cy - chrY[i]), o = Math.abs(h - skinHue);
-      if (far > Math.min(0.13, cfg.skinSat * 0.65) && t >= cfg.skinSat && Math.min(o, 360 - o) <= cfg.skinRange) skinRaw[i] = 1; else if (far < 0.05) { chrX[i] += (cx - chrX[i]) * 0.02; chrY[i] += (cy - chrY[i]) * 0.02; }
+      const k = nearHand(i) ? 0.7 : 1;
+      if (far > Math.min(0.13, cfg.skinSat * 0.65) * k && t >= cfg.skinSat * k && Math.min(o, 360 - o) <= cfg.skinRange / k) skinRaw[i] = 1; else if (far < 0.05 && lit) { chrX[i] += (cx - chrX[i]) * 0.02; chrY[i] += (cy - chrY[i]) * 0.02; }
     }
-    if (t < cfg.minSat) continue;
+    const kf = nearFly(i) ? 0.82 : 1;
+    if (t < Math.max(cfg.minSat * kf, cfg.fence || 0)) continue;
     if (clash && drawn[i]) continue;
-    const off = Math.abs(h - want); if (Math.min(off, 360 - off) <= cfg.hueRange) colorRaw[i] = 1;
+    const off = Math.abs(h - want); if (Math.min(off, 360 - off) <= cfg.hueRange / kf) colorRaw[i] = 1;
   }
   for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {   // drop specks, fill pinholes: most of the 3x3 around it
     let n = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < GW && Y < GH) n += colorRaw[Y * GW + X]; }
@@ -556,16 +567,103 @@ function patches(m) {   // connected pieces, largest first
   }
   return parts.sort((a, b) => b.cells.length - a.cells.length);
 }
-function findColor() {   // the largest patch, together with the pieces that fingers have cut off from it
-  const parts = patches(colorMask); if (!parts.length) return null;
-  const big = parts[0], reach = Math.sqrt(big.cells.length) * 1.5, cells = big.cells.slice();
-  for (const p of parts.slice(1)) if (Math.hypot(p.mx - big.mx, p.my - big.my) < reach) cells.push(...p.cells);
-  if (cells.length < cfg.minBlob) return null;
-  const c = { label: -3, cells, count: cells.length, mx: 0, my: 0, minX: GW, minY: GH, maxX: 0, maxY: 0, color: true };
-  for (const i of cells) { const x = i % GW, y = (i / GW) | 0; c.mx += x; c.my += y; c.minX = Math.min(c.minX, x); c.maxX = Math.max(c.maxX, x); c.minY = Math.min(c.minY, y); c.maxY = Math.max(c.maxY, y); }
-  c.mx /= cells.length; c.my /= cells.length;
-  return c;
+// ---------------------------------------------------------------------------
+// The things in front of the wall, seen directly: paper and hands in the beam are nearer to the projector, so they are
+// the brightest things in the picture (often plain white, their color gone). The whole camera picture is searched,
+// not only the projection. What has the outline of the butterfly is the butterfly; the rest is a hand.
+// ---------------------------------------------------------------------------
+const CW = 320; let CH = 180, camCls = new Uint8Array(0), camLab = new Int32Array(0), camBack = new Uint8Array(0), backFor = null, wallTop = 0, wallMid = 0, things = [], c2s = null;
+const mapCam = (x, y) => { const [u, v] = applyH(c2s, (x + 0.5) / CW, (y + 0.5) / CH); return [u * GW, v * GH]; };
+function findThings(d, gain) {
+  CH = Math.round(CW * PH / PW); const N = CW * CH, k = PW / CW;
+  if (camCls.length !== N) { camCls = new Uint8Array(N); camLab = new Int32Array(N); camBack = new Uint8Array(N); backFor = null; }
+  things = []; if (!refReady) { backFor = null; return; }
+  if (backFor !== ref) {   // the empty wall: its brightest normal spots, and anything in the room that always shines
+    backFor = ref; const q = []; for (let i = 5; i < ref.length; i += 7) if (sampleIdx[i] >= 0 && !covered[i]) q.push(ref[i]);
+    wallTop = q.sort((a, b) => a - b)[Math.floor(q.length * 0.97)] || 120; wallMid = q[q.length >> 1] || 80; camBack.fill(2);
+    c2s = homography(SCREEN_CORNERS.map(([x, y]) => applyH(s2c, x, y)), SCREEN_CORNERS);
+  }
+  const level = Math.min(248, wallTop * gain * cfg.brightBy), [want] = hueSat(...hexRGB(cfg.flyColor)), dim = Math.max(26, wallMid * gain * 0.38), strong = wallTop * gain * 0.75;   // dimmer colors are glow and reflections, not something in the beam
+  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
+    const i = y * CW + x, p = (Math.floor((y + 0.5) * k) * PW + Math.floor((x + 0.5) * k)) * 4, l = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    let c = l > level ? 1 : 0;
+    if (l > dim) { const [h, t] = hueSat(d[p] / wallRGB[0], d[p + 1] / wallRGB[1], d[p + 2] / wallRGB[2]), o = Math.abs(h - want); if (t >= Math.max(cfg.minSat, cfg.fence || 0) && Math.min(o, 360 - o) <= cfg.hueRange && c !== 1) c = l > strong ? 2 : 3; }   // 3: the right color, but dim
+    if (camBack[i] === 2) camBack[i] = c ? 1 : 0;
+    camCls[i] = c && camBack[i] !== 1 ? c : 0;
+  }
+  // bright things first; dim ones in the right color only when there is nothing bright (a room without a beam)
+  let dimOnly = true; { let n = 0; for (let i = 0; i < N; i++) if (camCls[i] === 1 || camCls[i] === 2) n++; dimOnly = n < 90; }
+  for (let i = 0; i < N; i++) if (camCls[i] === 3) camCls[i] = dimOnly ? 2 : 0;
+  camLab.fill(0); let lab = 0;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (!camCls[s0] || camLab[s0]) continue;
+    const cells = [s0]; camLab[s0] = ++lab; let sx = 0, sy = 0, col = 0;
+    for (let q = 0; q < cells.length; q++) { const i = cells[q], x = i % CW, y = (i / CW) | 0; sx += x; sy += y; if (camCls[i] === 2) col++;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, j = Y * CW + X; if (X >= 0 && Y >= 0 && X < CW && Y < CH && camCls[j] && !camLab[j]) { camLab[j] = lab; cells.push(j); } } }
+    if (cells.length >= 90) things.push({ lab, cells, n: cells.length, mx: sx / cells.length, my: sy / cells.length, col: col / cells.length, dim: dimOnly });
+  }
+  things.sort((a, b) => b.n - a.n); things.length = Math.min(things.length, 4);
+  for (const t of things) t.rim = t.cells.filter(i => camLab[i - 1] !== t.lab || camLab[i + 1] !== t.lab || camLab[i - CW] !== t.lab || camLab[i + CW] !== t.lab);
 }
+let paper = null, paperTurn = 0;
+function findPaper() {
+  const now = performance.now();
+  if (++paperTurn % 3 && paper && now - paper.at < 250) return paper;
+  const sp = shapePoints(); let best = { s: 0 };
+  for (const t of things) {
+    const full = Math.sqrt(t.n), step = Math.max(2, Math.round(full / 11)), spots = t.cells.filter(i => i % CW % step === 0 && ((i / CW) | 0) % step === 0).map(i => [i % CW, (i / CW) | 0]);
+    spots.push([t.mx, t.my]);
+    for (let size = Math.max(9, full * 0.5); size <= full * 1.08; size *= 1.1) for (let a = 0; a < 6.28; a += 0.2618) for (const [x, y] of spots) {
+      const s = matchShape(sp, t.lab, x, y, size, a, true, camLab, CW, CH); if (s > best.s) best = { s, t, x, y, size, a };
+    }
+  }
+  if (best.t) for (let r = 2; r >= 0.5; r /= 2) for (const [dx, dy, dk, da] of [[r, 0, 1, 0], [-r, 0, 1, 0], [0, r, 1, 0], [0, -r, 1, 0], [0, 0, 1 + r * 0.025, 0], [0, 0, 1 - r * 0.025, 0], [0, 0, 1, r * 0.06], [0, 0, 1, -r * 0.06]]) {
+    const b = { ...best, x: best.x + dx, y: best.y + dy, size: best.size * dk, a: best.a + da }; b.s = matchShape(sp, b.t.lab, b.x, b.y, b.size, b.a, true, camLab, CW, CH); if (b.s > best.s) best = b;
+  }
+  const tracked = paper && now - paper.at < 600;
+  if (best.s >= (tracked ? 0.5 : PAPER_MATCH)) return paper = { ...best, at: now };
+  const c = things.find(t => t.col > 0.45 && t.n > 220);   // tilted, so the outline does not fit, but clearly in the color of the paper
+  if (c) return paper = { s: 0, t: c, x: c.mx, y: c.my, size: Math.sqrt(c.n), a: tracked ? paper.a : 0, at: now, byColor: true };
+  return tracked && now - paper.at < 300 ? paper : null;
+}
+const PAPER_MATCH = 0.62;
+function paperOnWall(p) {   // the paper as seen on the wall: place, size and angle in the projector grid
+  const [x, y] = mapCam(p.x, p.y), r = p.size * 0.5, [ux, uy] = mapCam(p.x + Math.sin(p.a) * r, p.y - Math.cos(p.a) * r), [sx, sy] = mapCam(p.x + Math.cos(p.a) * r, p.y + Math.sin(p.a) * r);
+  const c = { label: -3, cells: [], count: Math.max(1, Math.abs((ux - x) * (sy - y) - (uy - y) * (sx - x)) * 4), mx: x, my: y, theta: Math.atan2(uy - y, ux - x) + Math.PI / 2, color: true, paper: p };
+  const R = Math.sqrt(c.count) * 1.1; return Object.assign(c, { minX: x - R, maxX: x + R, minY: y - R, maxY: y + R });
+}
+// Its real shadow lies beside it on the wall. The projected butterfly is born there, with the shadow's size.
+function findItsShadow(f) {
+  const sp = shapePoints(), hid = new Uint8Array(raw.length), p = f.paper;   // hid: spots that tell nothing
+  for (const t of things) for (const i of t.cells) { const [x, y] = mapCam(i % CW, (i / CW) | 0); for (let dy = -1; dy <= 2; dy++) for (let dx = -1; dx <= 2; dx++) { const X = (x | 0) + dx, Y = (y | 0) + dy; if (X >= 0 && Y >= 0 && X < GW && Y < GH) hid[Y * GW + X] = 1; } }
+  let x0 = GW, x1 = 0, y0 = GH, y1 = 0, n = 0;
+  for (let i = 0; i < raw.length; i++) { if (sampleIdx[i] < 0 || covered[i] || border[i] || darkWall[i] || (zone[i] && frameBusy[zone[i] - 1])) hid[i] = 1; else if (!hid[i] && raw[i] === 1) { const x = i % GW, y = (i / GW) | 0; n++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }
+  if (n < 80) return null;
+  const base = Math.sqrt(f.count), score = (x, y, size, a) => {
+    const co = Math.cos(a) * size, si = Math.sin(a) * size; let known = 0, dark = 0, kr = 0, dr = 0;
+    for (let k = 0; k < sp.solid.length; k += 2) { const [u, v] = sp.solid[k], gx = Math.round(x + u * co - v * si), gy = Math.round(y + u * si + v * co); if (gx < 0 || gy < 0 || gx >= GW || gy >= GH) continue; const i = gy * GW + gx; if (hid[i]) continue; known++; if (raw[i] === 1) dark++; if (known > 14 && dark < known * 0.6) return 0; }
+    const all = sp.solid.length / 2; if (known < all * 0.22) return 0;
+    for (const L of [sp.gap, sp.ring]) for (let k = 0; k < L.length; k += 2) { const [u, v] = L[k], gx = Math.round(x + u * co * 1.04 - v * si * 1.04), gy = Math.round(y + u * si * 1.04 + v * co * 1.04); if (gx < 0 || gy < 0 || gx >= GW || gy >= GH) continue; const i = gy * GW + gx; if (hid[i]) continue; kr++; if (raw[i] === 1) dr++; }
+    return dark / known - 0.6 * dr / Math.max(8, kr) + 0.7 * Math.min(1, dark / all * size * size / n);   // it should also account for all of the dark that can be seen
+  };
+  let best = { s: 0.85 };
+  for (const size of [0.9, 1, 1.1].map(k => k * base))   // camera and projector stand side by side, so both look about equally large
+  { const st = Math.max(2, size * 0.07), m = size * 0.6;
+    for (const da of [0, -0.1, 0.1]) for (let y = y0 - m; y <= y1 + m; y += st) for (let x = x0 - m; x <= x1 + m; x += st) { const v = score(x, y, size, f.theta + da); if (v > best.s) best = { s: v, x, y, size, a: f.theta + da }; } }
+  if (!best.size) return null;
+  for (let r = 4; r >= 0.5; r /= 2) for (const [dx, dy, dk, da] of [[r, 0, 1, 0], [-r, 0, 1, 0], [0, r, 1, 0], [0, -r, 1, 0], [0, 0, 1 + r * 0.02, 0], [0, 0, 1 - r * 0.02, 0], [0, 0, 1, r * 0.03], [0, 0, 1, -r * 0.03]]) { const b = { x: best.x + dx, y: best.y + dy, size: Math.min(base * 1.18, Math.max(base * 0.85, best.size * dk)), a: best.a + da }; b.s = score(b.x, b.y, b.size, b.a); if (b.s > best.s) best = b; }
+  return { ...f, mx: best.x, my: best.y, count: best.size ** 2, theta: best.a, shadow: best.s };
+}
+function findBrightHand() {   // the largest bright thing that is not the butterfly
+  const t = things.find(t => t !== paper?.t && t.n >= 140 && !t.dim); if (!t || (paper && performance.now() - paper.at < 400)) return null;
+  const P = t.cells.map(i => mapCam(i % CW, (i / CW) | 0)), cells = P.filter(([x, y]) => x >= 0 && y >= 0 && x < GW && y < GH).map(([x, y]) => (y | 0) * GW + (x | 0));
+  if (cells.length < Math.max(40, P.length * 0.25)) return null;
+  const c = frameCentre(cur), fx = c[0] / cellW, fy = c[1] / cellH; let best = -1, rx = 0, ry = 0;
+  for (const [x, y] of P) { const q = (x - fx) ** 2 + (y - fy) ** 2; if (q > best) { best = q; rx = x; ry = y; } }   // the arm comes from the side away from the person
+  let mx = 0, my = 0; for (const i of cells) { mx += i % GW; my += (i / GW) | 0; }
+  return { label: -5, cells, count: cells.length, mx: mx / cells.length, my: my / cells.length, rootX: rx, rootY: ry, bright: t };
+}
+let lastSkin = null;
 let stillSkin = { x: 0, y: 0, n: 1, at: 0 };
 function findSkin() {   // a hand anywhere, also in front of the person and with a sleeve between it and the edge
   const big = patches(skinMask)[0]; if (!big || big.cells.length < Math.max(60, cfg.minHand * 0.5)) return null;
@@ -600,10 +698,11 @@ function shapePoints() {   // in units of the square root of the shape's area, a
     const o = []; for (let i = 0; i < Math.min(m, a.length); i++) o.push(a[Math.floor(((i * 0.6180339887) % 1) * a.length)]); return o; };   // spread evenly, in mixed order
   return shapePts = { src: presetShape, solid: pick(i => core[i], 260), ring: pick(i => far[i] && !near[i], 260), gap: pick(i => !near[i] && inPoly(hull, i % S, (i / S) | 0), 200) };   // gap: the notches between the wings
 }
-function matchShape(sp, label, cx, cy, size, a, own) {   // 1 = exactly the butterfly; gives up early
+const GW0 = GW, GH0 = () => GH;
+function matchShape(sp, label, cx, cy, size, a, own, L = labels, GW = GW0, GH = GH0()) {   // 1 = exactly the butterfly; gives up early
   const co = Math.cos(a) * size, si = Math.sin(a) * size;
   const count = (pts, want, limit) => { let n = 0; const stop = pts.length * limit; for (const [x, y] of pts) { const gx = Math.round(cx + x * co - y * si), gy = Math.round(cy + x * si + y * co);
-    if ((gx >= 0 && gy >= 0 && gx < GW && gy < GH && labels[gy * GW + gx] === label) === want && ++n > stop) return -1; } return n / (pts.length || 1); };
+    if ((gx >= 0 && gy >= 0 && gx < GW && gy < GH && L[gy * GW + gx] === label) === want && ++n > stop) return -1; } return n / (pts.length || 1); };
   const miss = count(sp.solid, false, own ? 0.25 : 0.12); if (miss < 0) return 0;
   const gap = count(sp.gap, true, 0.45); if (gap < 0) return 0;
   const ring = count(sp.ring, true, 0.4); if (ring < 0) return 0;
@@ -1557,7 +1656,7 @@ for (const [id, rows] of Object.entries(SLIDERS)) $(id).innerHTML = rows.map(([k
   `<label><span>${label}</span><span id="v_${key}"></span></label><input type="range" data-key="${key}" min="${min}" max="${max}" step="${step}">`).join('');
 $('colors').innerHTML = COLORS.map(([key, label]) => `<label>${label}<span>${key.startsWith('colFrame') || key === 'colWall' ? `<button data-dark="${key}">Off</button> ` : ''}<input type="color" data-color="${key}"></span></label>`).join('');
 document.querySelectorAll('[data-key]').forEach(i => {
-  i.addEventListener('input', () => { cfg[i.dataset.key] = parseFloat(i.value); changed(); });
+  i.addEventListener('input', () => { cfg[i.dataset.key] = parseFloat(i.value); if (i.dataset.key === 'minSat') cfg.fence = 0; changed(); });
   i.addEventListener('change', () => i.blur());
 });
 $('rules').innerHTML = RULES.map(([key, label, min, max]) => !label ? `<h4>${key}</h4>` : `<label><span>${label}</span>` +
@@ -1663,7 +1762,7 @@ function frame(now) {
       holdStart += dt;
       // wait until it is fully in view (its size has stopped changing), but never longer than a second
       const sizes = areas.map(a => a[1]), whole = areas.length > 3 && now - areas[0][0] > 120 && Math.max(...sizes) < Math.min(...sizes) * 1.15;
-      if (holdStart >= cfg.holdSeconds && (whole || holdStart > cfg.holdSeconds + 1)) { if (B.active) leaving.push(Object.assign(B, { mode: 'fading', quick: true })); paperIsNew = false; spawn(flyComp, now); }
+      if (holdStart >= cfg.holdSeconds && (whole || holdStart > cfg.holdSeconds + 1)) { if (B.active) leaving.push(Object.assign(B, { mode: 'fading', quick: true })); paperIsNew = false; spawn((flyComp.paper && findItsShadow(flyComp)) || flyComp, now); }
     } else if (!flyComp && now - lastFlyAt > 300) holdStart = Math.max(0, holdStart - dt * 1.5);   // a short gap only costs a little
     holdProgress = cfg.holdSeconds ? Math.min(1, holdStart / cfg.holdSeconds) : 0;
   }
@@ -1708,7 +1807,7 @@ function frame(now) {
 // ---------------------------------------------------------------------------
 const VIEW_NOTE = {
   camera: 'The plain camera picture. Dashed: the two frames.',
-  change: 'Everything that differs from the empty wall. Blue is darker, yellow is lighter. Green has the color of the butterfly, pink the color of skin.',
+  change: 'Everything that differs from the empty wall. Blue is darker, yellow is lighter. White is brighter than the wall, like things in the beam. Green has the color of the butterfly, pink the color of skin.',
   result: 'Green: butterfly. Blue: hand or arm. Gray: ignored, with the reason.'
 };
 let view = 'result', seenWindow = null, seenTurn = 0;
@@ -1717,7 +1816,7 @@ function drawSeen(cv) {
   const g = cv.getContext('2d'); if (cv.height !== PH || cv.width !== PW) { cv.width = PW; cv.height = PH; }
   if (video.readyState < 2) { g.fillStyle = '#000'; g.fillRect(0, 0, PW, PH); return; }
   g.drawImage(video, 0, 0, PW, PH);
-  g.font = '600 15px system-ui'; g.lineJoin = 'round';
+  g.font = '600 22px system-ui'; g.lineJoin = 'round';
   const label = (t, x, y, col) => { x = Math.max(4, Math.min(PW - g.measureText(t).width - 4, x)); y = Math.max(18, Math.min(PH - 6, y)); g.strokeStyle = '#000'; g.lineWidth = 4; g.strokeText(t, x, y); g.fillStyle = col; g.fillText(t, x, y); };
   const path = (pts) => { g.beginPath(); pts.forEach(([u, v], i) => { const [x, y] = applyH(s2c, u, v); i ? g.lineTo(x * PW, y * PH) : g.moveTo(x * PW, y * PH); }); g.closePath(); g.stroke(); };
   g.setLineDash([6, 5]); g.lineWidth = 2; g.strokeStyle = '#fff'; frames.forEach(path); g.setLineDash([]);
@@ -1729,30 +1828,36 @@ function drawSeen(cv) {
     g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, 0, PW, PH);
     for (let i = 0; i < raw.length; i++) if (cfg.findBy === 'color' && colorMask[i] && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = '#00e060'; g.fillRect(x, y, dot, dot); }
     else if ((raw[i] || skinMask[i]) && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = skinMask[i] ? '#ff8fb0' : raw[i] === 2 ? '#ffd75e' : '#4da3ff'; g.fillRect(x, y, dot, dot); }
+    const e = PW / CW; for (let i = 0; i < camCls.length; i++) if (camCls[i]) { g.fillStyle = camCls[i] === 2 ? '#00e060' : '#fff'; g.fillRect(i % CW * e, ((i / CW) | 0) * e, e, e); }
     return;
   }
   frames.forEach((f, n) => { if (frameBusy[n]) { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]), [x, y] = applyH(s2c, ...c); label('person', x * PW - 24, y * PH, '#ccc'); } });
   const edge = (c, col) => { g.fillStyle = col; for (const i of c.cells) { if (labels[i - 1] === c.label && labels[i + 1] === c.label && labels[i - GW] === c.label && labels[i + GW] === c.label) continue; const [x, y] = camXY(i); g.fillRect(x - 1, y - 1, dot + 1, dot + 1); } };
   const at = (x, y) => { const [u, v] = applyH(s2c, (x + 0.5) / GW, (y + 0.5) / GH); return [u * PW, v * PH]; };
   for (const c of shapesSeen) {
-    if (c.count < 30 || (handComp?.skin && (c.edge || c.count < cfg.minBlob))) continue;
+    if (c.count < 30 || (flyComp?.paper && c !== handComp) || (handComp?.skin && (c.edge || c.count < cfg.minBlob))) continue;
     const isFly = !!flyComp && !flyComp.color && !flyComp.held && Math.hypot(c.mx - flyComp.mx, c.my - flyComp.my) < 6, isHand = handComp === c, [x, y] = at(c.mx, c.my);
     edge(c, isFly ? '#00e060' : isHand ? '#2ec8ff' : '#aaa');
     if (isHand) label(tipTrail.length && handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
     else if (!isFly) label(c.edge ? 'too small for a hand' : c.cut ? 'touches a frame' : c.count < cfg.minBlob ? 'too small' : cfg.findBy === 'color' ? 'not the butterfly color' : 'not the butterfly shape', x, y, '#ddd');
+  }
+  if (handComp?.bright) {
+    const q = handComp.bright, e = PW / CW; g.fillStyle = '#2ec8ff'; for (const i of q.rim) g.fillRect(i % CW * e, ((i / CW) | 0) * e, e, e);
+    label(handWaving(performance.now()) ? 'hand: waving' : 'hand', q.mx * e, q.my * e, '#2ec8ff');
   }
   if (handComp?.skin) {
     g.fillStyle = '#2ec8ff'; for (const i of handComp.cells) if (!(skinMask[i - 1] && skinMask[i + 1] && skinMask[i - GW] && skinMask[i + GW])) { const [a, b] = camXY(i); g.fillRect(a - 1, b - 1, dot + 1, dot + 1); }
     const [x, y] = at(handComp.mx, handComp.my); label(handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
   }
   if (flyComp) {
-    const [x, y] = at(flyComp.mx, flyComp.my);
-    if (flyComp.color) { g.fillStyle = '#00e060'; for (const i of flyComp.cells) { if (colorMask[i - 1] && colorMask[i + 1] && colorMask[i - GW] && colorMask[i + GW]) continue; const [a, b] = camXY(i); g.fillRect(a - 1, b - 1, dot + 1, dot + 1); } }
+    const [x, y] = flyComp.paper ? [flyComp.paper.x * PW / CW, flyComp.paper.y * PH / CH] : at(flyComp.mx, flyComp.my);
+    if (flyComp.paper) { const q = flyComp.paper, e = PW / CW; g.fillStyle = '#00e060'; for (const i of q.t.rim) g.fillRect(i % CW * e, ((i / CW) | 0) * e, e, e); }
+    else if (flyComp.color) { g.fillStyle = '#00e060'; for (const i of flyComp.cells) { if (colorMask[i - 1] && colorMask[i + 1] && colorMask[i - GW] && colorMask[i + GW]) continue; const [a, b] = camXY(i); g.fillRect(a - 1, b - 1, dot + 1, dot + 1); } }
     if (flyComp.held) {
       const r = Math.sqrt(flyComp.count), co = Math.cos(flyComp.theta) * r, si = Math.sin(flyComp.theta) * r; g.fillStyle = '#00e060';
       for (const [a, b] of shapePoints().ring) { const [u, v] = at(flyComp.mx + a * co - b * si, flyComp.my + a * si + b * co); g.fillRect(u - 1, v - 1, 3, 3); }
     }
-    label(flyComp.color ? 'butterfly' : flyComp.held ? `butterfly in hand: ${Math.round(flyComp.score * 100)}% match` : `butterfly: ${Math.round(flyComp.score * 100)}% match`, x - 70, y - 8, '#00e060');
+    label(flyComp.paper ? (flyComp.paper.byColor ? 'butterfly (by color)' : `butterfly: ${Math.round(flyComp.paper.s * 100)}% match`) : flyComp.color ? 'butterfly' : flyComp.held ? `butterfly in hand: ${Math.round(flyComp.score * 100)}% match` : `butterfly: ${Math.round(flyComp.score * 100)}% match`, x - 70, y - 8, '#00e060');
     if (!B.active && holdProgress > 0) label(`${(Math.min(1, holdProgress) * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds} s`, x - 30, y + 12, '#00e060');
   }
   if (B.active) label('projected butterfly is flying', 10, PH - 10, '#fff');
@@ -1764,20 +1869,39 @@ function updateSeen() {
 }
 let picking = '';
 function startPick(what) { picking = what; if (view !== 'camera') setView('camera'); toast(what === 'hand' ? 'Hold your hand in view and click on it in the camera picture.' : 'Hold the paper butterfly in view and click on it in the camera picture.', 8000); }
+let learning = null;
 function pickColor(e) {
   if (!picking || video.readyState < 2) return;
   const cv = e.currentTarget, b = cv.getBoundingClientRect(), k = Math.min(b.width / cv.width, b.height / cv.height);   // the picture may have bars around it
   const x = (e.clientX - b.left - (b.width - cv.width * k) / 2) / k, y = (e.clientY - b.top - (b.height - cv.height * k) / 2) / k;
   pctx.drawImage(video, 0, 0, PW, PH);
-  const d = pctx.getImageData(Math.max(0, Math.min(PW - 5, Math.round(x) - 2)), Math.max(0, Math.min(PH - 5, Math.round(y) - 2)), 5, 5).data, m = [0, 0, 0];
-  for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / 25;
-  const n = m.map((v, j) => v / wallRGB[j]), [, sat] = hueSat(...n);
+  const d = pctx.getImageData(Math.max(0, Math.min(PW - 7, Math.round(x) - 3)), Math.max(0, Math.min(PH - 7, Math.round(y) - 3)), 7, 7).data, m = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / 49;
+  const [hue, sat] = hueSat(...m.map((v, j) => v / wallRGB[j]));
   if (sat < (picking === 'hand' ? 0.08 : 0.2)) { toast('That spot has almost no color. Click right in the middle.', 5000); return; }
-  const hi = Math.max(...n), hex = '#' + n.map(v => Math.round(v / hi * 255).toString(16).padStart(2, '0')).join('');
-  if (picking === 'hand') { cfg.skinColor = hex; cfg.skinSat = Math.round(Math.max(0.08, Math.min(0.5, sat * 0.6)) * 100) / 100; picking = ''; changed(); setView('result'); toast('Color saved. Your hand should now have a blue outline.', 4000); return; }
-  cfg.flyColor = hex;
-  cfg.minSat = Math.round(Math.max(0.2, Math.min(0.75, sat * 0.72)) * 100) / 100; cfg.findBy = 'color';
-  picking = ''; changed(); setView('result'); toast('Color saved. The butterfly should now have a green outline.', 4000);
+  learning = { what: picking, hue, sat, x, y, hues: [], sats: [], until: performance.now() + 3500, rgb: [0, 0, 0], n: 0 };
+  picking = ''; toast('Learning... move it slowly around the projection for 3 seconds.', 3400);
+}
+function learnFrame(d) {   // every frame while learning: the pixels of the same color around the place where it was last
+  const L = learning; let sx = 0, sy = 0, n = 0; const R = 90;
+  for (let y = Math.max(0, L.y - R | 0); y < Math.min(PH, L.y + R); y += 2) for (let x = Math.max(0, L.x - R | 0); x < Math.min(PW, L.x + R); x += 2) {
+    const p = (y * PW + x) * 4, v = [d[p] / wallRGB[0], d[p + 1] / wallRGB[1], d[p + 2] / wallRGB[2]], [h, t] = hueSat(...v); let o = ((h - L.hue + 540) % 360) - 180;
+    if (Math.abs(o) > 30 || t < L.sat * 0.6 || t > L.sat * 1.6 + 0.1 || Math.max(d[p], d[p + 1], d[p + 2]) < 24) continue;
+    sx += x; sy += y; n++; if (L.hues.length < 60000) { L.hues.push(o); L.sats.push(t); } const hi = Math.max(...v); for (let j = 0; j < 3; j++) L.rgb[j] += v[j] / hi; L.n++;
+  }
+  if (n > 8) { L.x = sx / n; L.y = sy / n; }
+  if (performance.now() < L.until) return;
+  learning = null;
+  if (L.hues.length < 200) { toast('I lost it. Try again, a little closer to the middle.', 5000); return; }
+  const q = (a, f) => a[Math.floor((a.length - 1) * f)], H = L.hues.sort((a, b) => a - b), S = L.sats.sort((a, b) => a - b);
+  const hex = '#' + L.rgb.map(v => Math.round(v / L.n * 255).toString(16).padStart(2, '0')).join(''), range = Math.round(Math.max(12, Math.min(45, Math.max(q(H, 0.5) - q(H, 0.03), q(H, 0.97) - q(H, 0.5)) * 1.4 + 4)));
+  if (L.what === 'hand') { cfg.skinColor = hex; cfg.skinRange = Math.max(16, range); cfg.skinSat = Math.round(Math.max(0.08, q(S, 0.05) * 0.85) * 100) / 100; cfg.skinTop = q(S, 0.93); cfg.skinMid = q(S, 0.5); }
+  else { cfg.flyColor = hex; cfg.hueRange = range; cfg.minSat = Math.round(Math.max(0.15, q(S, 0.05) * 0.85) * 100) / 100; cfg.flyLow = q(S, 0.07); cfg.flyMid = q(S, 0.5); cfg.findBy = 'color'; }
+  // skin and an orange paper have nearly the same hue: the line between them goes where the two really part
+  const a = hueSat(...hexRGB(cfg.skinColor))[0], b = hueSat(...hexRGB(cfg.flyColor))[0], gap = Math.abs(((a - b + 540) % 360) - 180); let alike = false; cfg.fence = 0;
+  if (cfg.skinMid && cfg.flyMid && gap < 30) { cfg.fence = Math.round((cfg.flyLow > cfg.skinTop ? (cfg.flyLow + cfg.skinTop) / 2 : (cfg.flyMid + cfg.skinMid) / 2) * 100) / 100; alike = cfg.flyLow < cfg.skinTop; }
+  changed(); setView('result');
+  toast(alike ? 'Learned, but the hand and the paper look almost the same to this camera. A green or blue paper would be much safer.' : L.what === 'hand' ? 'Learned. Your hand should have a blue outline.' : 'Learned. The butterfly should have a green outline.', alike ? 9000 : 4000);
 }
 $('seen').addEventListener('click', pickColor);
 $('btnPick').onclick = () => startPick('fly'); $('btnPickHand').onclick = () => startPick('hand');
@@ -1894,7 +2018,7 @@ function drawOverlay() {
 }
 function updateStatus() {
   const t = `Camera: ${video.videoWidth ? (calib ? 'calibrated' : 'not calibrated') : 'no picture'}\nWall: ${refReady ? 'memorized' : 'memorizing...'}\n` +
-    `Hand: ${handComp ? handComp.count + ' cells' + (handComp.skin ? ' (by color)' : '') : 'none'}\nButterfly: ${flyComp ? Math.round(flyComp.count) + ' cells' + (flyComp.color ? ' (by color)' : flyComp.held ? ' (in hand)' : '') : 'none'}`;
+    `Hand: ${handComp ? handComp.count + ' cells' + (handComp.skin ? ' (by color)' : '') : 'none'}\nButterfly: ${flyComp ? Math.round(flyComp.count) + ' cells' + (flyComp.paper ? '' : flyComp.color ? ' (by color)' : flyComp.held ? ' (in hand)' : '') : 'none'}`;
   if (statusEl.textContent !== t) statusEl.textContent = t;
 }
 

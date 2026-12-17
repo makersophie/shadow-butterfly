@@ -47,7 +47,7 @@
   <div class="card">
     <h1>Shadow Butterfly</h1>
     <div>Move this window to the projector, keep the wall clear, then press Start.</div>
-    <div style="margin-top:10px"><code>Enter</code> full-screen show, with no buttons on the wall.<br><code>Esc</code> opens the settings on both sides. Press it again to close them.</div>
+    <div style="margin-top:10px"><code>Enter</code> full-screen show, with no buttons on the wall.<br><code>Esc</code> opens the settings on both sides. Press it again to close them.<br><code>W</code> sends the person to the other frame.</div>
     <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
   </div>
@@ -75,6 +75,7 @@
   </div>
   <div class="page" data-page="rules">
     <div id="rules"></div>
+    <button id="btnWalk">Walk to the other frame (W)</button>
     <button id="btnRulesReset">Reset rules</button>
   </div>
   <div class="page" data-page="color">
@@ -1647,6 +1648,7 @@ window.addEventListener('keydown', e => {
     e.preventDefault(); const n = e.shiftKey ? 10 : 1, d = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] }[k];
     moveSelected(d[0] / W, d[1] / H); saveLayout();
   } else if (k === ' ') { e.preventDefault(); testButterfly(); }
+  else if (e.code === 'KeyW' && !e.repeat && !e.metaKey && !e.ctrlKey) startWalk();   // send the person to the other frame
 });
 document.addEventListener('click', e => { if (e.target.tagName === 'BUTTON') e.target.blur(); });   // so Enter and Space stay shortcuts
 function testButterfly() { if (mode !== 'run') mode === 'bones' ? setTool('frame') : 0; spawn(lastFly, performance.now()); }
@@ -1668,6 +1670,7 @@ document.querySelectorAll('[data-rule]').forEach(i => i.addEventListener('change
   const v = parseFloat(i.value); if (v >= 0) cfg[i.dataset.rule] = Math.min(+i.max, Math.max(+i.min, v)); changed();
 }));
 $('startSide').onchange = (e) => { cfg.startSide = e.target.value; e.target.blur(); changed(); personToStart(); };
+$('btnWalk').onclick = startWalk;
 $('btnRulesReset').onclick = () => { RULES.forEach(([k, l]) => { if (l) cfg[k] = DEFAULTS[k]; }); changed(); personToStart(); };
 const recolour = () => { changed(); memoriseWall(800); };
 document.querySelectorAll('[data-color]').forEach(i => i.addEventListener('input', () => { cfg[i.dataset.color] = i.value; recolour(); }));

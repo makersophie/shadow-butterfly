@@ -96,6 +96,10 @@
       <button id="btnPick">Pick it from the camera picture</button>
       <div id="slColor"></div>
     </div>
+    <h4>Hand</h4>
+    <label>Color of the skin<input type="color" id="skinColor"></label>
+    <button id="btnPickHand">Pick it from the camera picture</button>
+    <div id="slSkin"></div>
     <h4>Empty wall</h4>
     <p>If a frame or the camera moves, step out of view and press this again.</p>
     <button id="btnWall">Memorize the wall</button>
@@ -155,13 +159,13 @@ const DEFAULTS = {
   darkRatio: 0.6,          // a spot counts as shadow when darker than this fraction of the empty wall
   minBlob: 100,             // smallest floating shadow (grid cells) that counts as the butterfly
   minHand: 160,             // smallest shadow from the edge that counts as a hand
-  holdSeconds: 5,          // step 1: how long the butterfly shadow must be seen
+  holdSeconds: 0,          // extra time the paper butterfly must be seen before it comes alive
   shadowAlpha: 0.6, softness: 3,
   butterflyScale: 1.0,
   startSide: 'right', personStay: 20,          // the person: first frame, and how long before walking to the other one
   flyToSeconds: 5, personHold: 10, flyBackSeconds: 5,   // the butterfly: flight to the person, rest on their hand, flight back to yours
   handLostSeconds: 0.5,    // step 7: hand shadow must be gone this long before fading starts
-  fadeSeconds: 3, cooldownSeconds: 1.5,
+  fadeSeconds: 3, cooldownSeconds: 0.3,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
   presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
   showPerson: true,
@@ -173,7 +177,7 @@ const DEFAULTS = {
   personScale: 1, personWidth: 1, headScale: 1, personShift: 0, hair: 'bob',   // the framed person
   wingOpen: 75, flapSpeed: 1,   // butterfly wings: how far they lift (degrees), how fast they beat
   farSize: 0.12,           // butterfly wingspan at the frame, as a fraction of the frame's height (distance)
-  findBy: 'color', flyColor: '#f07a1a', hueRange: 20, minSat: 0.6,   // the paper butterfly: found by its color (or by its shadow)
+  findBy: 'color', flyColor: '#f07a1a', hueRange: 20, minSat: 0.6, skinColor: '#ffbf95', skinRange: 24, skinSat: 0.2,   // the paper butterfly: found by its color (or by its shadow)
   mirror: true, cameraId: ''
 };
 const SLIDERS = {   // by place in the panels
@@ -184,12 +188,13 @@ const SLIDERS = {   // by place in the panels
   slFly: [['presetSize', 'Size', 0.04, 0.4, 0.01], ['butterflyScale', 'Overall scale', 0.3, 2.5, 0.05], ['farSize', 'Size at the frame', 0.03, 0.5, 0.01],
     ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
   slColor: [['hueRange', 'Range of shades', 4, 60, 1], ['minSat', 'How strong the color must be', 0.15, 0.95, 0.01]],
+  slSkin: [['skinRange', 'Range of shades', 6, 60, 1], ['skinSat', 'How strong the color must be', 0.08, 0.6, 0.01]],
   slDetect: [['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Smallest butterfly shadow', 20, 1600, 1], ['minHand', 'Smallest hand shadow', 40, 2400, 1],
     ['handLostSeconds', 'Hand-gone delay (s)', 0.2, 3, 0.1], ['cooldownSeconds', 'Wait before the next one (s)', 0, 15, 0.5]]
 };
 const RULES = [   // the Rules tab: number boxes, in the order things happen
   ['Person'], ['startSide', 'Starts in this frame'], ['personStay', 'Seconds in a frame before walking to the other', 1, 600],
-  ['Butterfly'], ['holdSeconds', 'Seconds the paper butterfly must be seen', 0.5, 30], ['flyToSeconds', 'Seconds to fly to the person', 1, 60],
+  ['Butterfly'], ['holdSeconds', 'Extra seconds to hold the paper butterfly (0 = at once)', 0, 30], ['flyToSeconds', 'Seconds to fly to the person', 1, 60],
   ['personHold', "Seconds on the person's hand before it disappears", 1, 600], ['flyBackSeconds', 'Seconds to fly back to your hand', 1, 60],
   ['fadeSeconds', 'Seconds to fade once your hand is gone', 0.2, 30]
 ];
@@ -198,6 +203,7 @@ function load(key, fallback) { try { const v = localStorage.getItem(key); return
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 if (!cfg.rulesV1) { cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.rulesV1 = true; save('sb3_cfg', cfg); }   // one-time: take over the new timing rules
+if (!cfg.instantV1) { cfg.holdSeconds = 0; cfg.cooldownSeconds = 0.3; cfg.cooldownV2 = cfg.instantV1 = true; save('sb3_cfg', cfg); }   // one-time: comes alive at once
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 const calibs = load('sb_calibs', {});   // camera id -> calibration
 let calib = null;    // of the camera in use: {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
@@ -482,8 +488,9 @@ function findShadows() {
     if (c.edge) { if (c.count >= cfg.minHand) { held.push(c); if (!hand || c.count > hand.count) hand = c; } }
     else if (c.count >= cfg.minBlob) (c.cut ? held : loose).push(c);
   }
-  const fly = cfg.findBy === 'color' ? (B.active ? null : findColor()) : findButterfly(loose, held);
+  const fly = cfg.findBy === 'color' ? findColor() : findButterfly(loose, held);
   shapesSeen = comps;
+  const skin = findSkin(); if (skin) hand = skin;
   return { hand, fly };
 }
 // ---------------------------------------------------------------------------
@@ -496,37 +503,60 @@ let shapesSeen = [];
 // projector and the exposure drop out. Works over the frames and in the hand as well.
 // ---------------------------------------------------------------------------
 let satNow = new Float32Array(0), satRef = new Float32Array(0);   // how colorful each spot is now, and on the empty wall
+let chrX = new Float32Array(0), chrY = new Float32Array(0), skinRaw = new Uint8Array(0), skinMask = new Uint8Array(0);   // color of the empty wall at each spot; skin
 let colorRaw = new Uint8Array(0), colorMask = new Uint8Array(0), wallRGB = [128, 128, 128];
 function hueSat(r, g, b) { const hi = Math.max(r, g, b), lo = Math.min(r, g, b), c = hi - lo; if (c <= 0) return [0, 0]; const h = hi === r ? ((g - b) / c + 6) % 6 : hi === g ? (b - r) / c + 2 : (r - g) / c + 4; return [h * 60, c / hi]; }
 const hexRGB = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 function readColor(d) {
-  const N = raw.length; if (colorRaw.length !== N) { colorRaw = new Uint8Array(N); colorMask = new Uint8Array(N); satNow = new Float32Array(N); satRef = new Float32Array(N); }
+  const N = raw.length; if (colorRaw.length !== N) { colorRaw = new Uint8Array(N); colorMask = new Uint8Array(N); satNow = new Float32Array(N); satRef = new Float32Array(N); chrX = new Float32Array(N); chrY = new Float32Array(N); skinRaw = new Uint8Array(N); skinMask = new Uint8Array(N); }
   const q = [[], [], []];
   for (let i = 17; i < N; i += 41) { const p = sampleIdx[i]; if (p < 0 || covered[i] || zone[i] || darkWall[i]) continue; for (let k = 0; k < 3; k++) q[k].push(d[p + k]); }
   if (q[0].length > 30) wallRGB = q.map(a => Math.max(6, a.sort((x, y) => x - y)[a.length >> 1]));
+  const [skinHue] = hueSat(...hexRGB(cfg.skinColor));
   const [want] = hueSat(...hexRGB(cfg.flyColor)), [wr, wg, wb] = wallRGB, floor = Math.max(24, Math.max(wr, wg, wb) * 0.15);
+  // a projected butterfly in the color of the paper must not be taken for the paper
+  const clash = B.active && [cfg.colFly, flyOutColor()].some(c => { const [h, t] = hueSat(...hexRGB(c)), o = Math.abs(h - want); return t > 0.2 && Math.min(o, 360 - o) < 45; });
   for (let i = 0; i < N; i++) {
-    const p = sampleIdx[i]; colorRaw[i] = 0; satNow[i] = 0; if (p < 0 || covered[i]) continue;
-    if (Math.max(d[p], d[p + 1], d[p + 2]) < floor) continue;
-    const [h, t] = hueSat(d[p] / wr, d[p + 1] / wg, d[p + 2] / wb); satNow[i] = t; if (t < cfg.minSat) continue;
+    const p = sampleIdx[i]; colorRaw[i] = skinRaw[i] = 0; satNow[i] = 0; if (p < 0 || covered[i]) continue;
+    if (Math.max(d[p], d[p + 1], d[p + 2]) < floor) { if (!refReady) chrX[i] = NaN; continue; }
+    const [h, t] = hueSat(d[p] / wr, d[p + 1] / wg, d[p + 2] / wb); satNow[i] = t;
+    // skin: its color, and clearly different from what is on the empty wall there (the paper in the frames is warm too)
+    const cx = t * Math.cos(h * 0.0174533), cy = t * Math.sin(h * 0.0174533);
+    if (!refReady || Number.isNaN(chrX[i])) { chrX[i] = cx; chrY[i] = cy; }   // not seen before (the dark person stood there): learn it now
+    else {
+      const far = Math.hypot(cx - chrX[i], cy - chrY[i]), o = Math.abs(h - skinHue);
+      if (far > Math.min(0.13, cfg.skinSat * 0.65) && t >= cfg.skinSat && Math.min(o, 360 - o) <= cfg.skinRange) skinRaw[i] = 1; else if (far < 0.05) { chrX[i] += (cx - chrX[i]) * 0.02; chrY[i] += (cy - chrY[i]) * 0.02; }
+    }
+    if (t < cfg.minSat) continue;
+    if (clash && drawn[i]) continue;
     const off = Math.abs(h - want); if (Math.min(off, 360 - off) <= cfg.hueRange) colorRaw[i] = 1;
   }
   for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {   // drop specks, fill pinholes: most of the 3x3 around it
     let n = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < GW && Y < GH) n += colorRaw[Y * GW + X]; }
     colorMask[y * GW + x] = n >= 5 ? 1 : 0;
   }
+  const byColor = cfg.findBy === 'color';
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {   // skin, without the blurry rim of the paper butterfly
+    const i = y * GW + x; skinMask[i] = 0; if (!skinRaw[i]) continue;
+    let n = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < GW && Y < GH) n += skinRaw[Y * GW + X]; }
+    if (n < 6) continue;
+    if (byColor) { let rim = false; for (const [dx, dy] of [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, 2], [2, -2], [-2, -2]]) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < GW && Y < GH && colorMask[Y * GW + X]) { rim = true; break; } } if (rim) continue; }
+    skinMask[i] = 1;
+  }
 }
-function findColor() {   // the largest patch, together with the pieces that fingers have cut off from it
-  const seen = new Uint8Array(colorMask.length), parts = [];
-  for (let s0 = 0; s0 < seen.length; s0++) {
-    if (!colorMask[s0] || seen[s0]) continue;
+function patches(m) {   // connected pieces, largest first
+  const seen = new Uint8Array(m.length), parts = [];
+  for (let s0 = 0; s0 < m.length; s0++) {
+    if (!m[s0] || seen[s0]) continue;
     const cells = [s0]; seen[s0] = 1; let sx = 0, sy = 0;
     for (let k = 0; k < cells.length; k++) { const i = cells[k], x = i % GW, y = (i / GW) | 0; sx += x; sy += y;
-      for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, i - GW, i + GW]) if (j >= 0 && j < seen.length && colorMask[j] && !seen[j]) { seen[j] = 1; cells.push(j); } }
+      for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, i - GW, i + GW]) if (j >= 0 && j < m.length && m[j] && !seen[j]) { seen[j] = 1; cells.push(j); } }
     if (cells.length >= 12) parts.push({ cells, mx: sx / cells.length, my: sy / cells.length });
   }
-  if (!parts.length) return null;
-  parts.sort((a, b) => b.cells.length - a.cells.length);
+  return parts.sort((a, b) => b.cells.length - a.cells.length);
+}
+function findColor() {   // the largest patch, together with the pieces that fingers have cut off from it
+  const parts = patches(colorMask); if (!parts.length) return null;
   const big = parts[0], reach = Math.sqrt(big.cells.length) * 1.5, cells = big.cells.slice();
   for (const p of parts.slice(1)) if (Math.hypot(p.mx - big.mx, p.my - big.my) < reach) cells.push(...p.cells);
   if (cells.length < cfg.minBlob) return null;
@@ -534,6 +564,21 @@ function findColor() {   // the largest patch, together with the pieces that fin
   for (const i of cells) { const x = i % GW, y = (i / GW) | 0; c.mx += x; c.my += y; c.minX = Math.min(c.minX, x); c.maxX = Math.max(c.maxX, x); c.minY = Math.min(c.minY, y); c.maxY = Math.max(c.maxY, y); }
   c.mx /= cells.length; c.my /= cells.length;
   return c;
+}
+let stillSkin = { x: 0, y: 0, n: 1, at: 0 };
+function findSkin() {   // a hand anywhere, also in front of the person and with a sleeve between it and the edge
+  const big = patches(skinMask)[0]; if (!big || big.cells.length < Math.max(60, cfg.minHand * 0.5)) return null;
+  // a real hand is never perfectly still: something that has not moved at all for 5 seconds belongs to the room
+  const now = performance.now(), n = big.cells.length;
+  if (Math.hypot(big.mx - stillSkin.x, big.my - stillSkin.y) > 0.35 || Math.abs(n / stillSkin.n - 1) > 0.04) stillSkin = { x: big.mx, y: big.my, n, at: now };
+  else if (now - stillSkin.at > 5000) { for (const i of big.cells) chrX[i] = NaN; return null; }
+  let ex = 0, ey = 0, en = 0;
+  for (const i of big.cells) { const x = i % GW, y = (i / GW) | 0; if (x < 2 || y < 2 || x > GW - 3 || y > GH - 3 || sampleIdx[i - 1] < 0 || sampleIdx[i + 1] < 0 || covered[i - 2] || covered[i + 2]) { ex += x; ey += y; en++; } }
+  if (!en) {   // no arm in sight: it reaches away from the spot that is farthest from the person
+    const c = frameCentre(cur), fx = c[0] / cellW, fy = c[1] / cellH; let best = -1;
+    for (const i of big.cells) { const x = i % GW, y = (i / GW) | 0, q = (x - fx) ** 2 + (y - fy) ** 2; if (q > best) { best = q; ex = x; ey = y; } } en = 1;
+  }
+  return { label: -4, cells: big.cells, count: big.cells.length, mx: big.mx, my: big.my, rootX: ex / en, rootY: ey / en, skin: true };
 }
 let shapePts = null, heldFly = null, heldAt = -1e9, heldTurn = 0;
 function shapePoints() {   // in units of the square root of the shape's area, around its centre
@@ -588,7 +633,7 @@ function findButterfly(loose, held) {
 }
 
 // ---------------------------------------------------------------------------
-// Hand shadow: the fingertip is the point of the shadow farthest from where the arm enters
+// Hand: the fingertip is the point of the shadow farthest from where the arm enters
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Training samples (N): save the current shadow as a 224x224 black-on-white image, sorted by class, for Teachable Machine
@@ -692,6 +737,7 @@ function handPerch() {
 // Shadow butterfly
 // ---------------------------------------------------------------------------
 let B = { active: false };
+let leaving = [], paperIsNew = true, areas = [];   // butterflies replaced by a new one, fading out
 let holdStart = 0, lastFlyAt = 0, lastFly = null, cooldownUntil = 0, holdProgress = 0;
 
 // Trace the butterfly's shadow once, pixel by pixel, from the full-resolution camera image
@@ -985,7 +1031,7 @@ function updateButterfly(dt, now) {
   B.t += dt;
   if (B.depth === undefined) B.depth = 0;
   const since = (now - B.modeAt) / 1000;
-  const hasHand = handPresent(now);
+  const hasHand = handPresent(now) && now - lastFlyAt > 800;   // the hand holding the paper butterfly is not calling this one back
   if (!hasHand) B.freshHand = true;   // the hand that held the paper butterfly has left: the next one calls it back
   switch (B.mode) {
     case 'liftoff': {  // the shadow lies on the real one for a moment, then comes alive
@@ -1034,7 +1080,7 @@ function updateButterfly(dt, now) {
     case 'fading': {   // step 7: hand gone, the butterfly slowly disappears
       restFlap(dt);
       B.y -= dt * 8;
-      B.alpha -= dt / cfg.fadeSeconds;
+      B.alpha -= dt / (B.quick ? 0.8 : cfg.fadeSeconds);
       if (B.alpha <= 0) { B = { active: false }; cooldownUntil = now + cfg.cooldownSeconds * 1000; }
       break;
     }
@@ -1516,7 +1562,7 @@ document.querySelectorAll('[data-key]').forEach(i => {
 $('rules').innerHTML = RULES.map(([key, label, min, max]) => !label ? `<h4>${key}</h4>` : `<label><span>${label}</span>` +
   (key === 'startSide' ? `<select id="startSide"><option value="left">Left</option><option value="right">Right</option></select>` : `<input type="number" data-rule="${key}" min="${min}" max="${max}" step="0.5">`) + '</label>').join('');
 document.querySelectorAll('[data-rule]').forEach(i => i.addEventListener('change', () => {
-  const v = parseFloat(i.value); if (v > 0) cfg[i.dataset.rule] = Math.min(+i.max, Math.max(+i.min, v)); changed();
+  const v = parseFloat(i.value); if (v >= 0) cfg[i.dataset.rule] = Math.min(+i.max, Math.max(+i.min, v)); changed();
 }));
 $('startSide').onchange = (e) => { cfg.startSide = e.target.value; e.target.blur(); changed(); personToStart(); };
 $('btnRulesReset').onclick = () => { RULES.forEach(([k, l]) => { if (l) cfg[k] = DEFAULTS[k]; }); changed(); personToStart(); };
@@ -1541,7 +1587,7 @@ $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[
 $('btnWall').onclick = () => { memoriseWall(1500); toast('Step out of view. Memorizing the wall...', 2200); };
 $('btnClearCal').onclick = () => { calib = null; saveCalib(); updateMapping(); };
 $('btnSpawn').onclick = testButterfly;
-$('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
+$('btnReset').onclick = () => { B = { active: false }; leaving = []; paperIsNew = true; holdStart = 0; cooldownUntil = 0; };
 $('btnSampler').onclick = () => { if (mode === 'run') { document.body.classList.add('peek'); toggleSampler(); } };
 $('barDone').onclick = () => { saveLayout(); setTool('frame'); };
 $('barReset').onclick = () => { if (mode === 'keystone') outQuad = SCREEN_CORNERS.map(q => q.slice()); calPts = []; };
@@ -1552,7 +1598,7 @@ function syncUI() {   // show the current state in the panels
   document.querySelectorAll('[data-color]').forEach(i => { i.value = cfg[i.dataset.color]; });
   document.querySelectorAll('[data-pose]').forEach(b => b.classList.toggle('on', b.dataset.pose === editPose));
   document.querySelectorAll('[data-rule]').forEach(i => { i.value = cfg[i.dataset.rule]; }); $('startSide').value = cfg.startSide;
-  $('findBy').value = cfg.findBy; $('flyColor').value = cfg.flyColor; $('colorTools').style.display = cfg.findBy === 'color' ? '' : 'none';
+  $('findBy').value = cfg.findBy; $('flyColor').value = cfg.flyColor; $('skinColor').value = cfg.skinColor; $('colorTools').style.display = cfg.findBy === 'color' ? '' : 'none';
   $('hairSel').value = cfg.hair; $('shapeMode').value = cfg.shapeMode;
   for (const id of ['mirror', 'imgArm', 'showPerson']) $(id).checked = cfg[id];
   $('showMask').checked = showMask; $('testHand').checked = testHand;
@@ -1595,7 +1641,7 @@ const luma = (hex) => 0.299 * parseInt(hex.slice(1, 3), 16) + 0.587 * parseInt(h
 const flyOutColor = () => Math.abs(luma(cfg.colFlyOut) - luma(cfg.colWall)) > 40 ? cfg.colFlyOut : luma(cfg.colWall) < 128 ? '#ffffff' : '#000000';
 function tint(colour) { lctx.save(); lctx.globalCompositeOperation = 'source-in'; lctx.fillStyle = colour; lctx.fillRect(0, 0, W, H); lctx.restore(); }
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
 
   if (mode === 'run' && readShadows(now) && refReady) {
@@ -1607,13 +1653,20 @@ function frame(now) {
   applyTestHand(now);
   PERSON.update(dt);
 
-  // Step 1: a floating shadow (the paper butterfly) must be seen for holdSeconds
-  if (!B.active && !sampler.on && mode === 'run' && now > cooldownUntil) {
-    if (flyComp) { lastFlyAt = now; lastFly = flyComp; holdStart += dt; } else if (now - lastFlyAt > 300) holdStart = Math.max(0, holdStart - dt * 1.5);   // seconds seen; a short gap only costs a little
-    if (!holdStart) lastFly = null;
-    holdProgress = holdStart / cfg.holdSeconds;
-    if (holdProgress >= 1) spawn(lastFly, now);
+  // Step 1: the paper butterfly comes into view and a projected one is born on it, at once
+  if (!sampler.on && mode === 'run') {
+    if (flyComp) { if (now - lastFlyAt > 1000) paperIsNew = true; lastFlyAt = now; lastFly = flyComp; areas.push([now, flyComp.count]); }
+    while (areas.length && now - areas[0][0] > 250) areas.shift();
+    const mayStart = B.active ? paperIsNew : now > cooldownUntil;   // shown again while the last one is still around: the new one takes over
+    if (flyComp && mayStart) {
+      holdStart += dt;
+      // wait until it is fully in view (its size has stopped changing), but never longer than a second
+      const sizes = areas.map(a => a[1]), whole = areas.length > 3 && now - areas[0][0] > 120 && Math.max(...sizes) < Math.min(...sizes) * 1.15;
+      if (holdStart >= cfg.holdSeconds && (whole || holdStart > cfg.holdSeconds + 1)) { if (B.active) leaving.push(Object.assign(B, { mode: 'fading', quick: true })); paperIsNew = false; spawn(flyComp, now); }
+    } else if (!flyComp && now - lastFlyAt > 300) holdStart = Math.max(0, holdStart - dt * 1.5);   // a short gap only costs a little
+    holdProgress = cfg.holdSeconds ? Math.min(1, holdStart / cfg.holdSeconds) : 0;
   }
+  if (leaving.length) { const now2 = B, until = cooldownUntil; leaving = leaving.filter(b => { B = b; updateButterfly(dt, now); return B.active; }); B = now2; cooldownUntil = until; }
   if (B.active) updateButterfly(dt, now);
 
   // --- projector image: lit wall + the living shadow butterfly
@@ -1624,7 +1677,10 @@ function frame(now) {
   });
   if (mode !== 'calib') drawPerson();
   drawTestHand();
-  if (B.active) {
+  const newest = B;
+  for (const b of [...leaving, B]) {
+    if (!b.active) continue;
+    B = b;
     lctx.clearRect(0, 0, W, H);
     drawButterfly(lctx);
     const put = (alpha) => {
@@ -1635,6 +1691,7 @@ function frame(now) {
     tint(cfg.colFly); ctx.save(); ctx.clip(framesPath()); put(cfg.shadowAlpha); ctx.restore();
     tint(flyOutColor()); ctx.save(); const out = framesPath(); out.rect(0, 0, W, H); ctx.clip(out, 'evenodd'); put(luma(cfg.colWall) < 100 ? 0.9 : cfg.shadowAlpha); ctx.restore();
   }
+  B = newest;
 
   if (mode === 'calib') drawCalibration();
   if (mode === 'frame' || (mode === 'run' && showMask)) drawOverlay();
@@ -1650,7 +1707,7 @@ function frame(now) {
 // ---------------------------------------------------------------------------
 const VIEW_NOTE = {
   camera: 'The plain camera picture. Dashed: the two frames.',
-  change: 'Everything that differs from the empty wall. Blue is darker, yellow is lighter. Green has the color of the butterfly.',
+  change: 'Everything that differs from the empty wall. Blue is darker, yellow is lighter. Green has the color of the butterfly, pink the color of skin.',
   result: 'Green: butterfly. Blue: hand or arm. Gray: ignored, with the reason.'
 };
 let view = 'result', seenWindow = null, seenTurn = 0;
@@ -1670,18 +1727,22 @@ function drawSeen(cv) {
   if (view === 'change') {
     g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, 0, PW, PH);
     for (let i = 0; i < raw.length; i++) if (cfg.findBy === 'color' && colorMask[i] && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = '#00e060'; g.fillRect(x, y, dot, dot); }
-    else if (raw[i] && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = raw[i] === 2 ? '#ffd75e' : '#4da3ff'; g.fillRect(x, y, dot, dot); }
+    else if ((raw[i] || skinMask[i]) && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = skinMask[i] ? '#ff8fb0' : raw[i] === 2 ? '#ffd75e' : '#4da3ff'; g.fillRect(x, y, dot, dot); }
     return;
   }
-  frames.forEach((f, n) => { if (frameBusy[n]) { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]), [x, y] = applyH(s2c, ...c); label('person here: not watched', x * PW - 80, y * PH, '#ccc'); } });
+  frames.forEach((f, n) => { if (frameBusy[n]) { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]), [x, y] = applyH(s2c, ...c); label('person', x * PW - 24, y * PH, '#ccc'); } });
   const edge = (c, col) => { g.fillStyle = col; for (const i of c.cells) { if (labels[i - 1] === c.label && labels[i + 1] === c.label && labels[i - GW] === c.label && labels[i + GW] === c.label) continue; const [x, y] = camXY(i); g.fillRect(x - 1, y - 1, dot + 1, dot + 1); } };
   const at = (x, y) => { const [u, v] = applyH(s2c, (x + 0.5) / GW, (y + 0.5) / GH); return [u * PW, v * PH]; };
   for (const c of shapesSeen) {
-    if (c.count < 30) continue;
+    if (c.count < 30 || (handComp?.skin && (c.edge || c.count < cfg.minBlob))) continue;
     const isFly = !!flyComp && !flyComp.color && !flyComp.held && Math.hypot(c.mx - flyComp.mx, c.my - flyComp.my) < 6, isHand = handComp === c, [x, y] = at(c.mx, c.my);
     edge(c, isFly ? '#00e060' : isHand ? '#2ec8ff' : '#aaa');
     if (isHand) label(tipTrail.length && handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
     else if (!isFly) label(c.edge ? 'too small for a hand' : c.cut ? 'touches a frame' : c.count < cfg.minBlob ? 'too small' : cfg.findBy === 'color' ? 'not the butterfly color' : 'not the butterfly shape', x, y, '#ddd');
+  }
+  if (handComp?.skin) {
+    g.fillStyle = '#2ec8ff'; for (const i of handComp.cells) if (!(skinMask[i - 1] && skinMask[i + 1] && skinMask[i - GW] && skinMask[i + GW])) { const [a, b] = camXY(i); g.fillRect(a - 1, b - 1, dot + 1, dot + 1); }
+    const [x, y] = at(handComp.mx, handComp.my); label(handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
   }
   if (flyComp) {
     const [x, y] = at(flyComp.mx, flyComp.my);
@@ -1700,8 +1761,8 @@ function updateSeen() {
   if (editor && tabs.left === 'detect') drawSeen($('seen'));
   if (seenWindow && !seenWindow.closed) { const c = seenWindow.document.getElementById('c'); if (c) drawSeen(c); }
 }
-let picking = false;
-function startPick() { picking = true; if (view !== 'camera') setView('camera'); toast('Hold the paper butterfly in view and click on it in the camera picture.', 8000); }
+let picking = '';
+function startPick(what) { picking = what; if (view !== 'camera') setView('camera'); toast(what === 'hand' ? 'Hold your hand in view and click on it in the camera picture.' : 'Hold the paper butterfly in view and click on it in the camera picture.', 8000); }
 function pickColor(e) {
   if (!picking || video.readyState < 2) return;
   const cv = e.currentTarget, b = cv.getBoundingClientRect(), k = Math.min(b.width / cv.width, b.height / cv.height);   // the picture may have bars around it
@@ -1710,13 +1771,16 @@ function pickColor(e) {
   const d = pctx.getImageData(Math.max(0, Math.min(PW - 5, Math.round(x) - 2)), Math.max(0, Math.min(PH - 5, Math.round(y) - 2)), 5, 5).data, m = [0, 0, 0];
   for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / 25;
   const n = m.map((v, j) => v / wallRGB[j]), [, sat] = hueSat(...n);
-  if (sat < 0.2) { toast('That spot has almost no color. Click in the middle of a wing.', 5000); return; }
-  const hi = Math.max(...n); cfg.flyColor = '#' + n.map(v => Math.round(v / hi * 255).toString(16).padStart(2, '0')).join('');
+  if (sat < (picking === 'hand' ? 0.08 : 0.2)) { toast('That spot has almost no color. Click right in the middle.', 5000); return; }
+  const hi = Math.max(...n), hex = '#' + n.map(v => Math.round(v / hi * 255).toString(16).padStart(2, '0')).join('');
+  if (picking === 'hand') { cfg.skinColor = hex; cfg.skinSat = Math.round(Math.max(0.08, Math.min(0.5, sat * 0.6)) * 100) / 100; picking = ''; changed(); setView('result'); toast('Color saved. Your hand should now have a blue outline.', 4000); return; }
+  cfg.flyColor = hex;
   cfg.minSat = Math.round(Math.max(0.2, Math.min(0.75, sat * 0.72)) * 100) / 100; cfg.findBy = 'color';
-  picking = false; changed(); setView('result'); toast('Color saved. The butterfly should now have a green outline.', 4000);
+  picking = ''; changed(); setView('result'); toast('Color saved. The butterfly should now have a green outline.', 4000);
 }
 $('seen').addEventListener('click', pickColor);
-$('btnPick').onclick = startPick;
+$('btnPick').onclick = () => startPick('fly'); $('btnPickHand').onclick = () => startPick('hand');
+$('skinColor').oninput = (e) => { cfg.skinColor = e.target.value; changed(); };
 $('findBy').onchange = (e) => { cfg.findBy = e.target.value; e.target.blur(); changed(); };
 $('flyColor').oninput = (e) => { cfg.flyColor = e.target.value; changed(); };
 function setView(v) {
@@ -1800,6 +1864,7 @@ function drawOverlay() {
   ctx.strokeStyle = '#2ec8ff'; ctx.stroke(paths.hand);
   ctx.lineWidth = 1.5; ctx.strokeStyle = '#9aa7b8'; ctx.stroke(paths.other);
   ctx.restore();
+  if (handComp?.skin) { ctx.fillStyle = '#2ec8ff'; for (const i of handComp.cells) if (!(skinMask[i - 1] && skinMask[i + 1] && skinMask[i - GW] && skinMask[i + GW])) ctx.fillRect(i % GW * cellW, ((i / GW) | 0) * cellH, cellW + 1, cellH + 1); }
   if (flyComp?.color) { ctx.fillStyle = '#00e060'; for (const i of flyComp.cells) if (!(colorMask[i - 1] && colorMask[i + 1] && colorMask[i - GW] && colorMask[i + GW])) ctx.fillRect(i % GW * cellW, ((i / GW) | 0) * cellH, cellW + 1, cellH + 1); }
   if (flyComp?.held) {   // the butterfly found in the hand: its own outline
     const r = Math.sqrt(flyComp.count), co = Math.cos(flyComp.theta) * r, si = Math.sin(flyComp.theta) * r; ctx.fillStyle = '#00e060';
@@ -1828,7 +1893,7 @@ function drawOverlay() {
 }
 function updateStatus() {
   const t = `Camera: ${video.videoWidth ? (calib ? 'calibrated' : 'not calibrated') : 'no picture'}\nWall: ${refReady ? 'memorized' : 'memorizing...'}\n` +
-    `Hand shadow: ${handComp ? handComp.count + ' cells' : 'none'}\nButterfly: ${flyComp ? Math.round(flyComp.count) + ' cells' + (flyComp.color ? ' (by color)' : flyComp.held ? ' (in hand)' : '') : 'none'}`;
+    `Hand: ${handComp ? handComp.count + ' cells' + (handComp.skin ? ' (by color)' : '') : 'none'}\nButterfly: ${flyComp ? Math.round(flyComp.count) + ' cells' + (flyComp.color ? ' (by color)' : flyComp.held ? ' (in hand)' : '') : 'none'}`;
   if (statusEl.textContent !== t) statusEl.textContent = t;
 }
 

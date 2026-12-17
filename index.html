@@ -47,7 +47,7 @@
   <div class="card">
     <h1>Shadow Butterfly</h1>
     <div>Move this window to the projector, keep the wall clear, then press Start.</div>
-    <div style="margin-top:10px"><code>Enter</code> full-screen show, with no buttons on the wall.<br><code>Esc</code> opens the settings on both sides. Press it again to close them.<br><code>W</code> sends the person to the other frame.</div>
+    <div style="margin-top:10px"><code>Enter</code> full-screen show, with no buttons on the wall.<br><code>Esc</code> opens the settings on both sides. Press it again to close them.<br><code>W</code> sends the person to the other frame.<br><code>M</code> memorizes the empty wall. Step out of view first.</div>
     <button id="startBtn">Start</button>
     <div id="startErr" style="color:#f88;margin-top:10px"></div>
   </div>
@@ -103,7 +103,7 @@
     <div id="slSkin"></div>
     <h4>Empty wall</h4>
     <p>If a frame or the camera moves, step out of view and press this again.</p>
-    <button id="btnWall">Memorize the wall</button>
+    <button id="btnWall">Memorize the wall (M)</button>
     <label>Show detected outlines<input type="checkbox" id="showMask"></label>
     <label>Use the mouse as a hand (hold)<input type="checkbox" id="testHand"></label>
     <div id="status"></div>
@@ -500,7 +500,7 @@ function findShadows() {
   // skin color is only needed where a hand does not light up: a wall already as bright as the camera can show, or no beam on the wall
   const skin = cfg.findBy === 'color' && inBeam() ? null : findSkin(); if (skin) lastSkin = skin;
   if (cfg.findBy === 'color' && fly) hand = null;   // only the shadow of the paper, its stick and the hand on it
-  else if (!hand) hand = (cfg.findBy === 'color' && findBrightHand()) || skin;   // its shadow comes first: that is what people see on the wall
+  else if (!hand) hand = (cfg.findBy === 'color' && findBrightHand()) || skin || findCallingHand(comps);   // its shadow comes first: that is what people see on the wall
   return { hand, fly };
 }
 // ---------------------------------------------------------------------------
@@ -663,12 +663,29 @@ function findItsShadow(f) {
 }
 function findBrightHand() {   // the largest bright thing that is not the butterfly
   const t = things.find(t => t !== paper?.t && t.n >= 140 && !t.dim); if (!t || (paper && performance.now() - paper.at < 400)) return null;
-  const P = t.cells.map(i => mapCam(i % CW, (i / CW) | 0)), cells = P.filter(([x, y]) => x >= 0 && y >= 0 && x < GW && y < GH).map(([x, y]) => (y | 0) * GW + (x | 0));
-  if (cells.length < Math.max(40, P.length * 0.25)) return null;
+  const P = t.cells.map(i => mapCam(i % CW, (i / CW) | 0)), m = GW * 0.35;
+  // held close to the projector it can look as if it were beside the projection: then its nearest place on the wall counts
+  const cells = P.filter(([x, y]) => x > -m && y > -m && x < GW + m && y < GH + m).map(([x, y]) => Math.max(2, Math.min(GH - 3, y | 0)) * GW + Math.max(2, Math.min(GW - 3, x | 0)));
+  if (cells.length < 40) return null;
   const c = frameCentre(cur), fx = c[0] / cellW, fy = c[1] / cellH; let best = -1, rx = 0, ry = 0;
   for (const [x, y] of P) { const q = (x - fx) ** 2 + (y - fy) ** 2; if (q > best) { best = q; rx = x; ry = y; } }   // the arm comes from the side away from the person
   let mx = 0, my = 0; for (const i of cells) { mx += i % GW; my += (i / GW) | 0; }
   return { label: -5, cells, count: cells.length, mx: mx / cells.length, my: my / cells.length, rootX: rx, rootY: ry, bright: t };
+}
+// While the butterfly waits on the person's hand, or comes back, anything clear that reaches in is your hand: also one that
+// is hardly brighter than the wall, or only its shadow. Nothing else is expected there at that moment.
+let callSince = 0;
+function findCallingHand(comps) {
+  const now = performance.now(), waiting = B.active && ['atFrame', 'toHand', 'onHand'].includes(B.mode);
+  if (!waiting) { callSince = 0; return null; }
+  const bx = B.x / cellW, by = B.y / cellH, r = B.mode === 'atFrame' ? B.sprite.R * B.scale * depthScale() / cellW * 1.3 + 8 : 0;   // once called, it may come close to the hand
+  // what lies under the projected butterfly is only remembered, so some of the hand must be seen beside it
+  const c = comps.filter(c => c.count >= cfg.minHand && Math.hypot(c.mx - bx, c.my - by) > r && c.cells.reduce((n, i) => n + (drawn[i] ? 0 : 1), 0) > cfg.minHand * 0.4).sort((a, b) => b.count - a.count)[0];
+  if (!c) { callSince = 0; return null; }
+  if (!callSince) callSince = now; if (now - callSince < 250) return null;
+  const f = frameCentre(cur), fx = f[0] / cellW, fy = f[1] / cellH; let best = -1, rx = 0, ry = 0;
+  for (const i of c.cells) { const x = i % GW, y = (i / GW) | 0, q = (x - fx) ** 2 + (y - fy) ** 2; if (q > best) { best = q; rx = x; ry = y; } }
+  return { ...c, rootX: rx, rootY: ry };
 }
 let lastSkin = null;
 let stillSkin = { x: 0, y: 0, n: 1, at: 0 };
@@ -1167,7 +1184,7 @@ function updateButterfly(dt, now) {
     }
     case 'toHand': {   // step 6: fly back to your hand's shadow
       flyFlap(dt, 7);
-      if (!hasHand) { setMode('fading', now); break; }
+      if (!hasHand && now - handSeenAt > 1500) { setMode('fading', now); break; }   // on its way it keeps going through short gaps
       const [hx, hy] = handPerch();
       const t = flyLeg(hx, hy, dt, now);
       B.depth = 1 - t;   // grows as it comes to you
@@ -1651,6 +1668,7 @@ window.addEventListener('keydown', e => {
     e.preventDefault(); const n = e.shiftKey ? 10 : 1, d = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] }[k];
     moveSelected(d[0] / W, d[1] / H); saveLayout();
   } else if (k === ' ') { e.preventDefault(); testButterfly(); }
+  else if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey) rememberWall();   // learn the empty wall again
   else if (e.code === 'KeyW' && !e.repeat && !e.metaKey && !e.ctrlKey) startWalk();   // send the person to the other frame
 });
 document.addEventListener('click', e => { if (e.target.tagName === 'BUTTON') e.target.blur(); });   // so Enter and Space stay shortcuts
@@ -1693,7 +1711,8 @@ camSel.onchange = async () => {
 $('btnBones').onclick = () => setTool(mode === 'bones' ? 'frame' : 'bones');
 $('btnBonesReset').onclick = () => { if (personShape) imgPose = defaultImgPose(); else pose = structuredClone(DEFAULT_POSE); saveLayout(); };
 $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[i] = structuredClone(f); }); useFrame(cur); saveLayout(); };
-$('btnWall').onclick = () => { memoriseWall(1500); toast('Step out of view. Memorizing the wall...', 2200); };
+function rememberWall() { memoriseWall(1500); if (editor) toast('Step out of view. Memorizing the wall...', 1100); }   // the message is gone before the wall is learned; during the show nothing appears on the wall
+$('btnWall').onclick = rememberWall;
 $('btnClearCal').onclick = () => { calib = null; saveCalib(); updateMapping(); };
 $('btnSpawn').onclick = testButterfly;
 $('btnReset').onclick = () => { B = { active: false }; holdStart = 0; cooldownUntil = 0; };
@@ -1840,7 +1859,7 @@ function drawSeen(cv) {
   const at = (x, y) => { const [u, v] = applyH(s2c, (x + 0.5) / GW, (y + 0.5) / GH); return [u * PW, v * PH]; };
   for (const c of shapesSeen) {
     if (c.count < 30 || (flyComp?.paper && c !== handComp) || (handComp?.skin && (c.edge || c.count < cfg.minBlob))) continue;
-    const isFly = !!flyComp && !flyComp.color && !flyComp.held && Math.hypot(c.mx - flyComp.mx, c.my - flyComp.my) < 6, isHand = handComp === c, [x, y] = at(c.mx, c.my);
+    const isFly = !!flyComp && !flyComp.color && !flyComp.held && Math.hypot(c.mx - flyComp.mx, c.my - flyComp.my) < 6, isHand = handComp?.label === c.label, [x, y] = at(c.mx, c.my);
     edge(c, isFly ? '#00e060' : isHand ? '#2ec8ff' : '#aaa');
     if (isHand) label(tipTrail.length && handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
     else if (!isFly) label(c.edge ? 'too small for a hand' : c.cut ? 'touches a frame' : c.count < cfg.minBlob ? 'too small' : cfg.findBy === 'color' ? 'not the butterfly color' : 'not the butterfly shape', x, y, '#ddd');

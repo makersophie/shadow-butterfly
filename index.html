@@ -163,6 +163,7 @@ const DEFAULTS = {
   shadowAlpha: 0.6, softness: 3,
   butterflyScale: 1.0,
   startSide: 'right', personStay: 20,          // the person: first frame, and how long before walking to the other one
+  bornPause: 1, turnSpeed: 2,          // the butterfly: stays where it was born first; how fast it turns
   flyToSeconds: 5, personHold: 10, flyBackSeconds: 5,   // the butterfly: flight to the person, rest on their hand, flight back to yours
   handLostSeconds: 0.5,    // step 7: hand shadow must be gone this long before fading starts
   fadeSeconds: 3, cooldownSeconds: 0.3,
@@ -184,7 +185,7 @@ const SLIDERS = {   // by place in the panels
   slPerson: [['personScale', 'Size', 0.3, 2, 0.01], ['personWidth', 'Body width', 0.6, 1.5, 0.01], ['headScale', 'Head size', 0.7, 1.4, 0.01],
     ['personShift', 'Left / right', -0.6, 0.6, 0.01], ['armWidth', 'Arm thickness (picture)', 20, 160, 1], ['personAlpha', 'Darkness', 0.2, 1, 0.05]],
   slRig: [['flyBody', 'Body width', 0.04, 0.5, 0.01], ['flySplit', 'Wing split', -0.4, 0.4, 0.01], ['flyAngle', 'Rotate picture', -180, 180, 1],
-    ['wingOpen', 'Wing lift', 20, 85, 1], ['flapSpeed', 'Wingbeat speed', 0.3, 2.5, 0.05]],
+    ['wingOpen', 'Wing lift', 20, 85, 1], ['flapSpeed', 'Wingbeat speed', 0.3, 2.5, 0.05], ['turnSpeed', 'Turning speed', 0.3, 8, 0.1]],
   slFly: [['presetSize', 'Size', 0.04, 0.4, 0.01], ['butterflyScale', 'Overall scale', 0.3, 2.5, 0.05], ['farSize', 'Size at the frame', 0.03, 0.5, 0.01],
     ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
   slColor: [['hueRange', 'Range of shades', 4, 60, 1], ['minSat', 'How strong the color must be', 0.15, 0.95, 0.01]],
@@ -194,7 +195,7 @@ const SLIDERS = {   // by place in the panels
 };
 const RULES = [   // the Rules tab: number boxes, in the order things happen
   ['Person'], ['startSide', 'Starts in this frame'], ['personStay', 'Seconds in a frame before walking to the other', 1, 600],
-  ['Butterfly'], ['holdSeconds', 'Extra seconds to hold the paper butterfly (0 = at once)', 0, 30], ['flyToSeconds', 'Seconds to fly to the person', 1, 60],
+  ['Butterfly'], ['holdSeconds', 'Extra seconds to hold the paper butterfly (0 = at once)', 0, 30], ['bornPause', 'Seconds it stays in place before it flies off', 0, 30], ['flyToSeconds', 'Seconds to fly to the person', 1, 60],
   ['personHold', "Seconds on the person's hand before it disappears", 1, 600], ['flyBackSeconds', 'Seconds to fly back to your hand', 1, 60],
   ['fadeSeconds', 'Seconds to fade once your hand is gone', 0.2, 30]
 ];
@@ -979,7 +980,7 @@ function flyLeg(tx, ty, dt, now) {
   const off = l.side * mid * d * 0.12 + Math.sin(B.t * 6.5) * Math.min(14, d * 0.05) * mid;
   const x = l.x + dx * k - dy / d * off, y = l.y + dy * k + dx / d * off;
   B.vx = (x - B.x) / Math.max(dt, 1e-3); B.vy = (y - B.y) / Math.max(dt, 1e-3); B.x = x; B.y = y;
-  if (Math.hypot(B.vx, B.vy) > 20 && t < 0.97) B.rot = angleLerp(B.rot, Math.atan2(B.vy, B.vx) + Math.PI / 2, Math.min(1, dt * 4));
+  if (Math.hypot(B.vx, B.vy) > 20 && t < 0.97) B.rot = angleLerp(B.rot, Math.atan2(B.vy, B.vx) + Math.PI / 2, Math.min(1, dt * cfg.turnSpeed));
   return t;
 }
 // flying: wingbeats with the hindwings a little behind, body lifting on each downstroke, short glides now and then
@@ -1035,8 +1036,8 @@ function updateButterfly(dt, now) {
   if (!hasHand) B.freshHand = true;   // the hand that held the paper butterfly has left: the next one calls it back
   switch (B.mode) {
     case 'liftoff': {  // the shadow lies on the real one for a moment, then comes alive
-      if (since < 0.4) setWings(0, 0, 0); else flyFlap(dt, 3, false);   // wings flat first: the same outline as the paper
-      if (since > 0.6) { B.depth = 0; setMode('toFrame', now); startLeg(now, Math.max(0.5, cfg.flyToSeconds - 0.6)); }
+      if (since < 0.4) setWings(0, 0, 0); else flyFlap(dt, 2, false);   // wings flat first: the same outline as the paper
+      if (since >= cfg.bornPause) { B.depth = 0; setMode('toFrame', now); startLeg(now, cfg.flyToSeconds); }
       break;
     }
     case 'toFrame': {  // to the person's hand
@@ -1053,7 +1054,7 @@ function updateButterfly(dt, now) {
       B.x += (px + Math.sin(B.t * 0.8) * 5 - B.x) * Math.min(1, dt * 3);
       B.y += (py + Math.sin(B.t * 1.1) * 3 - B.y) * Math.min(1, dt * 3);
       const fu = cfg.showPerson && PS.arm && (!personShape || cfg.imgArm) ? sub(PS.arm.hand, PS.arm.elbow) : [0, -1];
-      B.rot = angleLerp(B.rot, Math.atan2(fu[1], fu[0]) + Math.PI / 2 + Math.sin(B.t * 0.5) * 0.1, Math.min(1, dt * 3));
+      B.rot = angleLerp(B.rot, Math.atan2(fu[1], fu[0]) + Math.PI / 2 + Math.sin(B.t * 0.5) * 0.1, Math.min(1, dt * cfg.turnSpeed));
       if (hasHand && B.freshHand && since > 2) { setMode('toHand', now); startLeg(now, cfg.flyBackSeconds); }   // your hand calls it back
       else if (since > cfg.personHold) setMode('fading', now);                                                 // nobody called: it disappears
       break;
@@ -1074,7 +1075,7 @@ function updateButterfly(dt, now) {
       const [hx, hy] = handPerch();
       B.x += (hx - B.x) * Math.min(1, dt * 10);
       B.y += (hy - B.y) * Math.min(1, dt * 10);
-      B.rot = angleLerp(B.rot, Math.atan2(tip.y - tip.ry, tip.x - tip.rx) + Math.PI / 2, Math.min(1, dt * 5));
+      B.rot = angleLerp(B.rot, Math.atan2(tip.y - tip.ry, tip.x - tip.rx) + Math.PI / 2, Math.min(1, dt * cfg.turnSpeed));
       break;
     }
     case 'fading': {   // step 7: hand gone, the butterfly slowly disappears

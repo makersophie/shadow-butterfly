@@ -29,6 +29,7 @@
   .side input[type=number] { width: 62px; flex: none; box-sizing: border-box; padding: 5px; border: 1px solid #666; border-radius: 5px; background: #111; color: #fff; font-size: 13px; }
   #rules select { width: 84px; flex: none; } #rules label { margin: 11px 0; line-height: 1.35; }
   .drop { border: 1px dashed #777; border-radius: 8px; padding: 12px 8px; margin: 6px 0; text-align: center; color: #ccc; cursor: pointer; } .drop.over { border-color: #4da3ff; background: #1b2c40; }
+  #seen { width: 100%; margin-top: 6px; border-radius: 8px; background: #000; display: block; }
   #camView { width: 100%; margin-top: 8px; border-radius: 8px; background: #000; display: block; }
   #flyPreview { width: 100%; background: #e6e6e6; border-radius: 8px; cursor: ns-resize; display: block; }
   #status { white-space: pre-line; color: #9f9; font-size: 12px; line-height: 1.6; margin-top: 10px; }
@@ -82,6 +83,11 @@
     <p style="margin-top:10px">Black means no light from the projector.</p>
   </div>
   <div class="page" data-page="detect">
+    <h4>What the program sees</h4>
+    <div><button data-view="camera">1. Camera</button><button data-view="change">2. Changes</button><button data-view="result">3. Result</button></div>
+    <canvas id="seen" width="640" height="360"></canvas>
+    <p id="seenNote"></p>
+    <button id="btnSeenWindow">Open in its own window</button>
     <h4>Empty wall</h4>
     <p>If a frame or the camera moves, step out of view and press this again.</p>
     <button id="btnWall">Memorize the wall</button>
@@ -355,8 +361,19 @@ function watchFrames(now) {
     frameBusy[i] = now < frameReadyAt[i];
   }
 }
+let covered = new Uint8Array(0), coveredKey = '';
+function watchPanels() {   // the settings panels may be on the wall as well: nothing under them counts
+  const open = editor && mode === 'run' && !document.body.classList.contains('peek'), key = [open, W, H, raw.length, JSON.stringify(outQuad)].join();
+  if (key === coveredKey) return;
+  coveredKey = key; covered = new Uint8Array(raw.length); if (!open) return;
+  const R = [$('left'), $('right')].map(e => e.getBoundingClientRect()), Ho = outHpx();
+  for (let i = 0; i < covered.length; i++) {
+    const u = (i % GW + 0.5) / GW, v = (((i / GW) | 0) + 0.5) / GH, [x, y] = Ho ? applyH(Ho, u, v) : [u * W, v * H];
+    if (R.some(r => x > r.left - 8 && x < r.right + 8 && y > r.top - 8 && y < r.bottom + 8)) covered[i] = 1;
+  }
+}
 function readShadows(now) {
-  watchFrames(now);
+  watchFrames(now); watchPanels();
   if (video.readyState < 2) return false;
   pctx.drawImage(video, 0, 0, PW, PH);
   const d = pctx.getImageData(0, 0, PW, PH).data;
@@ -372,7 +389,7 @@ function readShadows(now) {
     const r = ref[i];
     if (zone[i] && frameBusy[zone[i] - 1]) { raw[i] = 0; ref[i] += (lum - r) * 0.3; continue; }
     // a shadow, or the thing itself: where the projector gives no light the camera sees the paper or the hand, darker or lighter than the wall
-    raw[i] = (r > 14 && lum < r * cfg.darkRatio && r - lum > 8) || (!zone[i] && lum > r * (2 - cfg.darkRatio) + 12) ? 1 : 0;
+    raw[i] = r > 14 && lum < r * cfg.darkRatio && r - lum > 8 ? 1 : !zone[i] && lum > r * (2 - cfg.darkRatio) + 12 ? 2 : 0;
     if (!raw[i]) ref[i] += (lum - r) * 0.02;      // follow slow changes in light / camera exposure
   }
   if (capturing && ++refFrames >= REF_FRAMES) {
@@ -394,7 +411,7 @@ function readShadows(now) {
   };
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, true); [a, b] = [b, a]; }
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, false); [a, b] = [b, a]; }
-  for (let i = 0; i < mask.length; i++) mask[i] = !border[i] && !(zone[i] && frameBusy[zone[i] - 1]) && !darkWall[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) mask[i] = !covered[i] && !border[i] && !(zone[i] && frameBusy[zone[i] - 1]) && !darkWall[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
   return true;
 }
 // Connected shadows. "edge" = touches the edge of the projection (an arm reaching in).
@@ -414,7 +431,7 @@ function findShadows() {
       let atEdge = x === 0 || y === 0 || x === GW - 1 || y === GH - 1;
       for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1]) {
         if (j < 0) continue;
-        if (sampleIdx[j] < 0) atEdge = true;
+        if (sampleIdx[j] < 0 || covered[j]) atEdge = true;
         else if (darkWall[j] || border[j] || (zone[j] && frameBusy[zone[j] - 1])) cut = true;
         else if (mask[j] && !labels[j]) { labels[j] = label; stack.push(j); }
       }
@@ -437,12 +454,14 @@ function findShadows() {
     else if (!c.cut && c.count >= cfg.minBlob && (!fly || c.count > fly.count)) fly = c;
   }
   if (!fly) fly = findHeldButterfly(hand ? [hand, ...held] : held);
+  shapesSeen = comps;
   return { hand, fly };
 }
 // ---------------------------------------------------------------------------
 // A butterfly held in the hand joins the arm in one shape. It is found by looking for the outline of the butterfly
 // itself: points inside it must be covered, points just around it (with the notches between the wings) mostly free.
 // ---------------------------------------------------------------------------
+let shapesSeen = [];
 let shapePts = null, heldFly = null, heldAt = -1e9, heldTurn = 0;
 function shapePoints() {   // in units of the square root of the shape's area, around its centre
   if (shapePts?.src === presetShape) return shapePts;
@@ -1540,9 +1559,80 @@ function frame(now) {
   if (mode === 'bones') drawJoints();
   if (editor && tabs.left === 'detect') updateStatus();
   if (editor && tabs.right === 'fly') drawFlyPreview(now);
+  updateSeen();
   present();
   requestAnimationFrame(frame);
 }
+// ---------------------------------------------------------------------------
+// What the program sees: the camera picture with every step of the detection drawn on it (Detection tab, or its own window)
+// ---------------------------------------------------------------------------
+const VIEW_NOTE = {
+  camera: 'The plain camera picture. Dashed: the two frames.',
+  change: 'Everything that differs from the empty wall. Blue is darker, orange is lighter.',
+  result: 'Green: butterfly. Blue: hand or arm. Gray: ignored, with the reason.'
+};
+let view = 'result', seenWindow = null, seenTurn = 0;
+function camXY(i) { const p = sampleIdx[i] >> 2; return [p % PW, (p / PW) | 0]; }
+function drawSeen(cv) {
+  const g = cv.getContext('2d'); if (cv.height !== PH || cv.width !== PW) { cv.width = PW; cv.height = PH; }
+  if (video.readyState < 2) { g.fillStyle = '#000'; g.fillRect(0, 0, PW, PH); return; }
+  g.drawImage(video, 0, 0, PW, PH);
+  g.font = '600 15px system-ui'; g.lineJoin = 'round';
+  const label = (t, x, y, col) => { x = Math.max(4, Math.min(PW - g.measureText(t).width - 4, x)); y = Math.max(18, Math.min(PH - 6, y)); g.strokeStyle = '#000'; g.lineWidth = 4; g.strokeText(t, x, y); g.fillStyle = col; g.fillText(t, x, y); };
+  const path = (pts) => { g.beginPath(); pts.forEach(([u, v], i) => { const [x, y] = applyH(s2c, u, v); i ? g.lineTo(x * PW, y * PH) : g.moveTo(x * PW, y * PH); }); g.closePath(); g.stroke(); };
+  g.setLineDash([6, 5]); g.lineWidth = 2; g.strokeStyle = '#fff'; frames.forEach(path); g.setLineDash([]);
+  if (mode !== 'run') { label('Detection is paused while you edit', 10, 24, '#fff'); return; }
+  if (!refReady) { label('Memorizing the empty wall...', 10, 24, '#fff'); return; }
+  if (view === 'camera') return;
+  const dot = Math.max(2, Math.ceil(PW / GW));
+  if (view === 'change') {
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, 0, PW, PH);
+    for (let i = 0; i < raw.length; i++) if (raw[i] && sampleIdx[i] >= 0) { const [x, y] = camXY(i); g.fillStyle = raw[i] === 2 ? '#ff9a3c' : '#4da3ff'; g.fillRect(x, y, dot, dot); }
+    return;
+  }
+  frames.forEach((f, n) => { if (frameBusy[n]) { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]), [x, y] = applyH(s2c, ...c); label('person here: not watched', x * PW - 80, y * PH, '#ccc'); } });
+  const edge = (c, col) => { g.fillStyle = col; for (const i of c.cells) { if (labels[i - 1] === c.label && labels[i + 1] === c.label && labels[i - GW] === c.label && labels[i + GW] === c.label) continue; const [x, y] = camXY(i); g.fillRect(x - 1, y - 1, dot + 1, dot + 1); } };
+  const at = (x, y) => { const [u, v] = applyH(s2c, (x + 0.5) / GW, (y + 0.5) / GH); return [u * PW, v * PH]; };
+  for (const c of shapesSeen) {
+    if (c.count < 30) continue;
+    const isFly = flyComp === c, isHand = handComp === c, [x, y] = at(c.mx, c.my);
+    edge(c, isFly ? '#00e060' : isHand ? '#2ec8ff' : '#aaa');
+    if (isHand) label(tipTrail.length && handWaving(performance.now()) ? 'hand: waving' : 'hand', x, y + 22, '#2ec8ff');
+    else if (!isFly) label(c.edge ? 'too small for a hand' : c.cut ? 'touches a frame' : c.count < cfg.minBlob ? 'too small' : 'other shape', x, y, '#ddd');
+  }
+  if (flyComp) {
+    const [x, y] = at(flyComp.mx, flyComp.my);
+    if (flyComp.held) {
+      const r = Math.sqrt(flyComp.count), co = Math.cos(flyComp.theta) * r, si = Math.sin(flyComp.theta) * r; g.fillStyle = '#00e060';
+      for (const [a, b] of shapePoints().ring) { const [u, v] = at(flyComp.mx + a * co - b * si, flyComp.my + a * si + b * co); g.fillRect(u - 1, v - 1, 3, 3); }
+    }
+    label(flyComp.held ? `butterfly in hand: ${Math.round(flyComp.score * 100)}% match` : 'butterfly: loose shape', x - 70, y - 8, '#00e060');
+    if (!B.active && holdProgress > 0) label(`${(Math.min(1, holdProgress) * cfg.holdSeconds).toFixed(1)} / ${cfg.holdSeconds} s`, x - 30, y + 12, '#00e060');
+  }
+  if (B.active) label('projected butterfly is flying', 10, PH - 10, '#fff');
+}
+function updateSeen() {
+  if (++seenTurn % 3) return;
+  if (editor && tabs.left === 'detect') drawSeen($('seen'));
+  if (seenWindow && !seenWindow.closed) { const c = seenWindow.document.getElementById('c'); if (c) drawSeen(c); }
+}
+function setView(v) {
+  view = v; $('seenNote').textContent = VIEW_NOTE[v]; document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  if (seenWindow && !seenWindow.closed) { seenWindow.document.getElementById('n').textContent = VIEW_NOTE[v]; seenWindow.document.querySelectorAll('button').forEach(b => { b.style.background = b.name === v ? '#1f6fd0' : '#3a3a3e'; }); }
+}
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+$('btnSeenWindow').onclick = () => {   // stays open during the show, for the laptop screen
+  seenWindow = window.open('', 'seen', 'width=960,height=640');
+  if (!seenWindow) { toast('The browser blocked the window. Allow pop-ups for this page.'); return; }
+  const d = seenWindow.document; d.title = 'What the program sees';
+  d.body.innerHTML = '<div id="b"></div><canvas id="c" width="640" height="360" style="width:100%;max-height:calc(100vh - 90px);object-fit:contain;display:block;margin:10px 0"></canvas><div id="n"></div>';
+  d.body.style.cssText = 'margin:14px;background:#111;color:#ccc;font:14px system-ui';
+  for (const [v, t] of [['camera', '1. Camera'], ['change', '2. Changes'], ['result', '3. Result']]) {
+    const b = d.createElement('button'); b.name = v; b.textContent = t; b.style.cssText = 'margin-right:6px;padding:8px 14px;border:0;border-radius:6px;color:#fff;font-size:14px;cursor:pointer'; b.onclick = () => setView(v); d.getElementById('b').append(b);
+  }
+  setView(view);
+};
+setView(view);
 // put the virtual screen onto the projector, inside the projection area
 function present() {
   const g = outCtx;

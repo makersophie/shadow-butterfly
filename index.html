@@ -180,7 +180,7 @@ const DEFAULTS = {
   wingOpen: 75, flapSpeed: 1,   // butterfly wings: how far they lift (degrees), how fast they beat
   farSize: 0.12,           // butterfly wingspan at the frame, as a fraction of the frame's height (distance)
   findBy: 'color', brightBy: 1.25, flyColor: '#f07a1a', hueRange: 20, minSat: 0.6, skinColor: '#ffbf95', skinRange: 24, skinSat: 0.2,   // the paper butterfly: found by its color (or by its shadow)
-  mirror: true, cameraId: ''
+  mirror: false, cameraId: ''
 };
 const SLIDERS = {   // by place in the panels
   slPerson: [['personScale', 'Size', 0.3, 2, 0.01], ['personWidth', 'Body width', 0.6, 1.5, 0.01], ['headScale', 'Head size', 0.7, 1.4, 0.01],
@@ -205,6 +205,7 @@ function load(key, fallback) { try { const v = localStorage.getItem(key); return
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 if (!cfg.rulesV1) { cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.rulesV1 = true; save('sb3_cfg', cfg); }   // one-time: take over the new timing rules
+if (!cfg.mirrorV1) { cfg.mirror = false; cfg.mirrorV1 = true; save('sb3_cfg', cfg); }   // one-time: a camera beside the projector sees the wall the right way round
 if (!cfg.instantV1) { cfg.holdSeconds = 0; cfg.cooldownSeconds = 0.3; cfg.cooldownV2 = cfg.instantV1 = true; save('sb3_cfg', cfg); }   // one-time: comes alive at once
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 const calibs = load('sb_calibs', {});   // camera id -> calibration
@@ -354,7 +355,9 @@ async function listCameras() {
   camSel.replaceChildren(...devices.map((d, i) => new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, d.deviceId === now)));
   showCameraNote();
 }
-function showCameraNote() { $('camNote').textContent = !stream ? 'No camera is open.' : calib?.size && (calib.size[0] !== W || calib.size[1] !== H) ? 'Calibrated at another window size. Go full screen (Enter), press Esc, then calibrate again.' : calib ? 'This camera is calibrated.' : 'This camera is not calibrated yet. Use step 2 below.'; }
+// the four points were clicked in mirrored order: left and right would be swapped
+const calibFlipped = () => calib.cam.reduce((a, [x, y], i) => { const [u, v] = calib.cam[(i + 1) % 4]; return a + x * v - u * y; }, 0) < 0;
+function showCameraNote() { $('camNote').textContent = !stream ? 'No camera is open.' : calib?.size && (calib.size[0] !== W || calib.size[1] !== H) ? 'Calibrated at another window size. Go full screen (Enter), press Esc, then calibrate again.' : calib ? (calibFlipped() ? 'Left and right are swapped in this calibration. Calibrate again: 1 top left, 2 top right, 3 bottom right, 4 bottom left.' : 'This camera is calibrated.') : 'This camera is not calibrated yet, so positions are only rough. Use step 2 below.'; }
 navigator.mediaDevices?.addEventListener?.('devicechange', listCameras);   // plugged in or unplugged
 
 // Cells covered by the butterfly the program itself is drawing: the camera sees our own
@@ -1558,7 +1561,7 @@ canvas.addEventListener('mousedown', e => {
     const r = pipRect(), nx = (vx - r.x) / r.w, ny = (vy - r.y) / r.h;
     if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
     calPts.push([nx, ny]);
-    if (calPts.length === 4) { calib = { cam: calPts, size: [W, H] }; saveCalib(); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast('Calibrated. Reach into the light: the outline should follow your hand’s shadow.', 6000); }
+    if (calPts.length === 4) { calib = { cam: calPts, size: [W, H] }; saveCalib(); updateMapping(); showTab('left', 'detect'); showMask = true; syncUI(); toast(calibFlipped() ? 'Left and right are swapped. Calibrate again in this order: 1 top left, 2 top right, 3 bottom right, 4 bottom left.' : 'Calibrated. The dashed lines in the camera picture should sit on your frames.', 8000); }
   } else if (mode === 'bones') {
     const Hq = personH(), J = joints(), i = J.findLastIndex(j => { const [x, y] = figToScreen(Hq, bodyToFig(j.at)); return Math.hypot(x - vx, y - vy) < 18; });
     const b = screenToBody(vx, vy);

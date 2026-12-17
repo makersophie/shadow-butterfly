@@ -26,6 +26,8 @@
   .side input[type=range], .side select { width: 100%; box-sizing: border-box; } .side input[type=color] { width: 46px; height: 26px; padding: 0; border: 0; background: none; }
   .page button, #bar button { margin: 4px 4px 0 0; padding: 6px 10px; border: 0; border-radius: 6px; background: #3a3a3e; color: #fff; font-size: 12px; cursor: pointer; }
   .page button:hover, #bar button:hover { background: #505056; } .page button.on { background: #1f6fd0; }
+  .side input[type=number] { width: 62px; flex: none; box-sizing: border-box; padding: 5px; border: 1px solid #666; border-radius: 5px; background: #111; color: #fff; font-size: 13px; }
+  #rules select { width: 84px; flex: none; } #rules label { margin: 11px 0; line-height: 1.35; }
   .drop { border: 1px dashed #777; border-radius: 8px; padding: 12px 8px; margin: 6px 0; text-align: center; color: #ccc; cursor: pointer; } .drop.over { border-color: #4da3ff; background: #1b2c40; }
   #flyPreview { width: 100%; background: #e6e6e6; border-radius: 8px; cursor: ns-resize; display: block; }
   #status { white-space: pre-line; color: #9f9; font-size: 12px; line-height: 1.6; margin-top: 10px; }
@@ -50,7 +52,7 @@
 </div>
 
 <div id="left" class="side">
-  <div class="tabs"><button data-tab="map">Position</button><button data-tab="color">Colors</button><button data-tab="detect">Detection</button></div>
+  <div class="tabs"><button data-tab="map">Position</button><button data-tab="rules">Rules</button><button data-tab="color">Colors</button><button data-tab="detect">Detection</button></div>
   <div class="page" data-page="map">
     <h4>Frames</h4>
     <p>Drag the blue corners to the inside edge of each picture frame, or drag the middle to move the whole area. Arrow keys nudge the last corner (Shift for bigger steps).</p>
@@ -65,6 +67,10 @@
     <label>Mirror (before calibrating)<input type="checkbox" id="mirror"></label>
     <button id="btnClearCal">Clear camera calibration</button>
     <p style="margin-top:12px">Tab hides the panels for a moment.</p>
+  </div>
+  <div class="page" data-page="rules">
+    <div id="rules"></div>
+    <button id="btnRulesReset">Reset rules</button>
   </div>
   <div class="page" data-page="color">
     <div id="colors"></div>
@@ -133,10 +139,11 @@ const DEFAULTS = {
   minHand: 160,             // smallest shadow from the edge that counts as a hand
   holdSeconds: 5,          // step 1: how long the butterfly shadow must be seen
   shadowAlpha: 0.6, softness: 3,
-  butterflyScale: 1.0, flySpeed: 380,
-  frameStaySeconds: 20,     // minimum time at the frame before a hand can call it back
+  butterflyScale: 1.0,
+  startSide: 'right', personStay: 20,          // the person: first frame, and how long before walking to the other one
+  flyToSeconds: 5, personHold: 10, flyBackSeconds: 5,   // the butterfly: flight to the person, rest on their hand, flight back to yours
   handLostSeconds: 0.5,    // step 7: hand shadow must be gone this long before fading starts
-  fadeSeconds: 1.5, cooldownSeconds: 1.5,
+  fadeSeconds: 3, cooldownSeconds: 1.5,
   shapeMode: 'preset',     // 'preset' = always use the preset butterfly shape (S), 'detected' = trace the paper's shadow
   presetSize: 0.14,        // preset butterfly wingspan, as a fraction of the screen width
   showPerson: true,
@@ -156,16 +163,21 @@ const SLIDERS = {   // by place in the panels
   slRig: [['flyBody', 'Body width', 0.04, 0.5, 0.01], ['flySplit', 'Wing split', -0.4, 0.4, 0.01], ['flyAngle', 'Rotate picture', -180, 180, 1],
     ['wingOpen', 'Wing lift', 20, 85, 1], ['flapSpeed', 'Wingbeat speed', 0.3, 2.5, 0.05]],
   slFly: [['presetSize', 'Size', 0.04, 0.4, 0.01], ['butterflyScale', 'Overall scale', 0.3, 2.5, 0.05], ['farSize', 'Size at the frame', 0.03, 0.5, 0.01],
-    ['flySpeed', 'Flight speed', 100, 900, 10], ['frameStaySeconds', 'Time at the frame (s)', 0, 60, 1], ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
+    ['shadowAlpha', 'Darkness', 0.1, 1, 0.01], ['softness', 'Blur', 0, 12, 0.5]],
   slDetect: [['darkRatio', 'Shadow sensitivity', 0.2, 0.95, 0.01], ['minBlob', 'Smallest butterfly shadow', 20, 1600, 1], ['minHand', 'Smallest hand shadow', 40, 2400, 1],
-    ['holdSeconds', 'Hold time to trigger (s)', 1, 10, 0.5], ['handLostSeconds', 'Hand-gone delay (s)', 0.2, 3, 0.1], ['fadeSeconds', 'Fade time (s)', 0.5, 8, 0.5], ['cooldownSeconds', 'Wait before the next one (s)', 0, 15, 0.5]]
+    ['handLostSeconds', 'Hand-gone delay (s)', 0.2, 3, 0.1], ['cooldownSeconds', 'Wait before the next one (s)', 0, 15, 0.5]]
 };
+const RULES = [   // the Rules tab: number boxes, in the order things happen
+  ['Person'], ['startSide', 'Starts in this frame'], ['personStay', 'Seconds in a frame before walking to the other', 1, 600],
+  ['Butterfly'], ['holdSeconds', 'Seconds the paper butterfly must be seen', 0.5, 30], ['flyToSeconds', 'Seconds to fly to the person', 1, 60],
+  ['personHold', "Seconds on the person's hand before it disappears", 1, 600], ['flyBackSeconds', 'Seconds to fly back to your hand', 1, 60],
+  ['fadeSeconds', 'Seconds to fade once your hand is gone', 0.2, 30]
+];
 const COLORS = [['colFrame1', 'Frame 1'], ['colFrame2', 'Frame 2'], ['colWall', 'Outside the frames'], ['colPerson', 'Person'], ['colFly', 'Butterfly (inside)'], ['colFlyOut', 'Butterfly (outside)']];
 function load(key, fallback) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } }
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
-if (!cfg.stayV2) { cfg.frameStaySeconds = DEFAULTS.frameStaySeconds; cfg.stayV2 = true; save('sb3_cfg', cfg); }   // one-time: rests 20 s on the person's hand
-if (!cfg.fadeV2) { cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.fadeV2 = true; save('sb3_cfg', cfg); }   // one-time: gone within 2 s after the hand leaves
+if (!cfg.rulesV1) { cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.rulesV1 = true; save('sb3_cfg', cfg); }   // one-time: take over the new timing rules
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
 let calib = load('sb_calib', null);    // {cam: [[x,y] x4]} normalised camera coords of screen TL,TR,BR,BL
 // the two picture frames on the wall: [[x,y] x4] normalised screen coords TL, TR, BR, BL
@@ -176,6 +188,8 @@ const frames = load('sb_frames', null) || (() => {   // first time: keep the sin
   return f;
 })();
 let cur = 0, frameQuad = frames[0];   // the frame the person is in (or walking out of)
+// the frame the person starts in, by where the two frames are on the wall
+const startFrame = () => { const x = frames.map(f => f.reduce((a, q) => a + q[0], 0)); return (x[0] < x[1]) === (cfg.startSide === 'left') ? 0 : 1; };
 function useFrame(i) { cur = i; frameQuad = frames[i]; }
 function setFrameQuad(q) { frames[cur] = frameQuad = q; }
 
@@ -666,8 +680,12 @@ function keepImage(key, url) { if (!save(key, url)) toast('The picture works, bu
 function presetSprite(blob, size = W * cfg.presetSize) {
   const src = presetShape;
   // match the size of the real paper shadow when there is one, so the shadow butterfly starts right on top of it
-  const span = blob ? Math.max((blob.maxX - blob.minX + 1) * cellW, (blob.maxY - blob.minY + 1) * cellH) : size;
-  const sc = span / Math.max(src.width, src.height);
+  let sc = size / Math.max(src.width, src.height);
+  if (blob) {   // same area as the real shadow, so it starts exactly as big as the paper butterfly, whatever its angle
+    const d = src.getContext('2d').getImageData(0, 0, src.width, src.height).data; let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 128) n++;
+    sc = Math.sqrt(blob.count * cellW * cellH / Math.max(1, n));
+  }
   const w = Math.max(4, Math.round(src.width * sc)), h = Math.max(4, Math.round(src.height * sc));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   c.getContext('2d').drawImage(src, 0, 0, w, h);
@@ -682,17 +700,23 @@ function presetSprite(blob, size = W * cfg.presetSize) {
   const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy) - cfg.flyAngle * Math.PI / 180, R = Math.ceil(Math.sqrt(far)) + 10;
   const sprite = document.createElement('canvas'); sprite.width = sprite.height = 2 * R;
   const g = sprite.getContext('2d'); g.translate(R, R); g.rotate(-theta); g.drawImage(c, -mx, -my);
-  return { canvas: sprite, R, theta: 0 };
+  return { canvas: sprite, R, theta: blob ? tilt(blob) : 0 };
+}
+// how far the paper butterfly is tilted (its wingspan is the long axis)
+function tilt(blob) {
+  let cxx = 0, cyy = 0, cxy = 0;
+  for (const i of blob.cells) { const dx = (i % GW - blob.mx) * cellW, dy = (((i / GW) | 0) - blob.my) * cellH; cxx += dx * dx; cyy += dy * dy; cxy += dx * dy; }
+  return 0.5 * Math.atan2(2 * cxy, cxx - cyy);
 }
 function spawn(blob, now) {
   const sprite = cfg.shapeMode === 'preset' ? presetSprite(blob) : blob ? makeSprite(blob) : defaultSprite();
   // it starts exactly on the real shadow, then peels away from it
   const x = blob ? (blob.mx + 0.5) * cellW : W / 2;
   const y = blob ? (blob.my + 0.5) * cellH : H * 0.65;
-  B = { active: true, mode: 'liftoff', modeAt: now, x, y, vx: 0, vy: 0, homeX: x, homeY: y,
-        rot: sprite.theta, phase: 0, flap: 1, alpha: 1, sprite, t: 0,
+  B = { active: true, mode: 'liftoff', modeAt: now, x, y, vx: 0, vy: 0,
+        rot: sprite.theta, phase: WING.downShare, flap: 1, alpha: 1, sprite, t: 0,
         rig: rigFromSprite(sprite.canvas, sprite.R), pose: { LF: 0, LH: 0, RF: 0, RH: 0, bob: 0 },
-        turn: 0, prevRot: sprite.theta, glideLeft: 0, nextGlide: 2.5, rest: { a: 20, target: 0, hold: 0 } };
+        turn: 0, prevRot: sprite.theta, glideLeft: 0, nextGlide: 2.5, rest: { a: 20, target: 0, hold: 0 }, freshHand: false };
   holdStart = 0; holdProgress = 0;
 }
 function perchPoint() {
@@ -704,17 +728,15 @@ function perchPoint() {
 }
 function angleLerp(a, b, k) { let d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * k; }
 function setMode(m, now) { B.mode = m; B.modeAt = now; }
-function steer(tx, ty, dt, speed) {
-  const dx = tx - B.x, dy = ty - B.y, d = Math.hypot(dx, dy) || 1;
-  const arrive = Math.min(1, d / 160);
-  const k = Math.min(1, dt * 2.5);
-  B.vx += (dx / d * speed * arrive - B.vx) * k;
-  B.vy += (dy / d * speed * arrive - B.vy) * k;
-  const wob = Math.sin(B.t * 6.5) * 70 * arrive;    // fluttery sideways wobble
-  B.x += (B.vx + (-dy / d) * wob) * dt;
-  B.y += (B.vy + (dx / d) * wob) * dt;
-  if (Math.hypot(B.vx, B.vy) > 20) B.rot = angleLerp(B.rot, Math.atan2(B.vy, B.vx) + Math.PI / 2, Math.min(1, dt * 6));
-  return d;
+// a flight that takes a set time: a gentle arc with some flutter to a target that may move. Returns the progress 0..1
+function startLeg(now, seconds) { B.leg = { x: B.x, y: B.y, at: now, ms: seconds * 1000, side: Math.random() < 0.5 ? -1 : 1 }; }
+function flyLeg(tx, ty, dt, now) {
+  const l = B.leg, t = Math.min(1, (now - l.at) / l.ms), k = ease3(t), dx = tx - l.x, dy = ty - l.y, d = Math.hypot(dx, dy) || 1, mid = Math.sin(Math.PI * t);
+  const off = l.side * mid * d * 0.12 + Math.sin(B.t * 6.5) * Math.min(14, d * 0.05) * mid;
+  const x = l.x + dx * k - dy / d * off, y = l.y + dy * k + dx / d * off;
+  B.vx = (x - B.x) / Math.max(dt, 1e-3); B.vy = (y - B.y) / Math.max(dt, 1e-3); B.x = x; B.y = y;
+  if (Math.hypot(B.vx, B.vy) > 20 && t < 0.97) B.rot = angleLerp(B.rot, Math.atan2(B.vy, B.vx) + Math.PI / 2, Math.min(1, dt * 4));
+  return t;
 }
 // flying: wingbeats with the hindwings a little behind, body lifting on each downstroke, short glides now and then
 function flyFlap(dt, hz, canGlide = true) {
@@ -761,26 +783,23 @@ function depthScale() {
   }
   return 1 + (farMul - 1) * k;
 }
-function legTo(tx, ty) { B.legDist = Math.max(40, Math.hypot(tx - B.x, ty - B.y)); }
 function updateButterfly(dt, now) {
   B.t += dt;
   if (B.depth === undefined) B.depth = 0;
   const since = (now - B.modeAt) / 1000;
   const hasHand = handPresent(now);
+  if (!hasHand) B.freshHand = true;   // the hand that held the paper butterfly has left: the next one calls it back
   switch (B.mode) {
-    case 'liftoff': {  // step 2: the shadow peels away from the real one and flutters
-      flyFlap(dt, 4 + since * 2, false);
-      B.x = B.homeX + Math.sin(B.t * 3) * 10;
-      B.y = B.homeY - Math.min(1, since / 1.6) * 50 + Math.sin(B.t * 5) * 4;
-      if (since > 1.8) { B.vx = 0; B.vy = -cfg.flySpeed * 0.6; startWalk(); legTo(...perchPoint()); setMode('toFrame', now); }   // it leads the person to the other frame
+    case 'liftoff': {  // the shadow lies on the real one for a moment, then comes alive
+      if (since < 0.4) setWings(0, 0, 0); else flyFlap(dt, 3, false);   // wings flat first: the same outline as the paper
+      if (since > 0.6) { B.depth = 0; setMode('toFrame', now); startLeg(now, Math.max(0.5, cfg.flyToSeconds - 0.6)); }
       break;
     }
-    case 'toFrame': {  // step 3: fly to the person in the frame
+    case 'toFrame': {  // to the person's hand
       flyFlap(dt, 7);
-      const [px, py] = perchPoint();
-      const d = steer(px, py, dt, cfg.flySpeed * (1 - 0.4 * B.depth));     // seems slower as it goes farther away
-      B.depth += (Math.max(B.depth, 1 - d / (B.legDist || 1)) - B.depth) * Math.min(1, dt * 4);
-      if (d < 10 && !PS.walk) setMode('atFrame', now);
+      const t = flyLeg(...perchPoint(), dt, now);
+      B.depth = t;
+      if (t >= 1 && !PS.walk) setMode('atFrame', now);
       break;
     }
     case 'atFrame': {  // stays on their hand, gently moving
@@ -791,16 +810,17 @@ function updateButterfly(dt, now) {
       B.y += (py + Math.sin(B.t * 1.1) * 3 - B.y) * Math.min(1, dt * 3);
       const fu = cfg.showPerson && PS.arm && (!personShape || cfg.imgArm) ? sub(PS.arm.hand, PS.arm.elbow) : [0, -1];
       B.rot = angleLerp(B.rot, Math.atan2(fu[1], fu[0]) + Math.PI / 2 + Math.sin(B.t * 0.5) * 0.1, Math.min(1, dt * 3));
-      if (hasHand && since > cfg.frameStaySeconds) { B.vx = 0; B.vy = -cfg.flySpeed * 0.5; legTo(...handPerch()); setMode('toHand', now); }
+      if (hasHand && B.freshHand && since > 2) { setMode('toHand', now); startLeg(now, cfg.flyBackSeconds); }   // your hand calls it back
+      else if (since > cfg.personHold) setMode('fading', now);                                                 // nobody called: it disappears
       break;
     }
     case 'toHand': {   // step 6: fly back to your hand's shadow
       flyFlap(dt, 7);
       if (!hasHand) { setMode('fading', now); break; }
       const [hx, hy] = handPerch();
-      const d = steer(hx, hy, dt, cfg.flySpeed * 1.1 * (1 - 0.4 * B.depth));
-      B.depth += (Math.min(B.depth, d / (B.legDist || 1)) - B.depth) * Math.min(1, dt * 4);   // grows as it comes to you
-      if (d < 14) setMode('onHand', now);
+      const t = flyLeg(hx, hy, dt, now);
+      B.depth = 1 - t;   // grows as it comes to you
+      if (t >= 1) setMode('onHand', now);
       break;
     }
     case 'onHand': {
@@ -853,7 +873,7 @@ const lerp2 = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
 const DEFAULT_POSE = { head: [300, 250], shL: [190, 418], elL: [168, 600], haL: [176, 790], shR: [410, 418], rest: [430, 780], reach: [548, 300], upper: 150, fore: 138, bend: 1 };
 let pose = Object.assign(structuredClone(DEFAULT_POSE), load('sb_pose', {}));
 let imgPose = load('sb_imgPose', null), editPose = 'rest';
-const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 0, idleT: 3 };
+const PS = { reach: 0, wave: 0, t: 0, headTilt: 0, arm: null, wasAt: false, ox: 0 };
 const quadPx = () => frameQuad.map(q => [q[0] * W, q[1] * H]);
 function quadH() { return homography(SCREEN_CORNERS, quadPx()); }
 const personH = quadH;
@@ -961,7 +981,8 @@ function drawJoints() {
   ctx.restore();
 }
 // Walking between the frames: out past the frame's edge, unseen behind the wall for a moment, in through the other frame's edge
-PS.slide = 0; PS.walk = null; PS.roamT = 12; PS.fleeT = 0;
+PS.slide = 0; PS.walk = null; PS.stay = 0; PS.joy = 0;
+function personToStart() { PS.walk = null; PS.slide = 0; PS.stay = 0; useFrame(startFrame()); }
 const WALK_SPEED = 230;   // figure units per second
 const frameCentre = (i) => frames[i].reduce((a, q) => [a[0] + q[0] * W / 4, a[1] + q[1] * H / 4], [0, 0]);
 function startWalk() {
@@ -973,18 +994,15 @@ function startWalk() {
 function updateWalk(dt) {
   const w = PS.walk;
   if (w) {
+    if (handPresent(performance.now())) dt *= 1.8;   // someone is here: hurry
     const ext = 300 * cfg.personScale * cfg.personWidth, off = fig.width + ext;   // far enough to be completely out of view
     if (w.phase === 'out') { PS.slide += w.dir * WALK_SPEED * dt; if (Math.abs(PS.slide) > off) w.phase = 'gap'; }
     else if (w.phase === 'gap') { if ((w.gap -= dt) <= 0) { useFrame(w.to); fitFigureToFrame(); w.phase = 'in'; const c = PS.ox - PS.slide + 300; PS.slide = w.dir > 0 ? -(c + ext) : fig.width - c + ext; } }
-    else { PS.slide += w.dir * WALK_SPEED * dt; if (PS.slide * w.dir >= 0) { PS.slide = 0; PS.walk = null; PS.roamT = 12 + Math.random() * 10; PS.fleeT = 4; } }
+    else { PS.slide += w.dir * WALK_SPEED * dt; if (PS.slide * w.dir >= 0) { PS.slide = 0; PS.walk = null; PS.stay = 0; } }
     return;
   }
-  PS.fleeT -= dt;
-  if (B.active || mode !== 'run' || sampler.on) return;
-  if (handPresent(performance.now())) {   // your hand comes close: they are already on their way to the other frame
-    const [cx, cy] = frameCentre(cur), zone = quadPx().map(q => [cx + (q[0] - cx) * 1.4, cy + (q[1] - cy) * 1.4]);
-    if (PS.fleeT <= 0 && inPoly(zone, tip.x, tip.y)) startWalk();
-  } else if ((PS.roamT -= dt) <= 0) startWalk();
+  if (B.active || mode !== 'run' || sampler.on || flyComp || handPresent(performance.now())) return;   // stays while something is happening
+  if ((PS.stay += dt) >= cfg.personStay) startWalk();
 }
 function updatePerson(dt) {
   PS.t += dt;
@@ -992,12 +1010,13 @@ function updatePerson(dt) {
   const at = B.active && B.mode === 'atFrame';
   if (PS.wasAt && !at) PS.wave = 2.6;          // the butterfly just left: wave goodbye
   PS.wasAt = at;
-  // no butterfly around: wave hello every few seconds, inviting one over
-  if (!B.active && !PS.walk && PS.wave <= 0 && (PS.idleT -= dt) <= 0) { PS.wave = 2.2; PS.idleT = 5 + Math.random() * 5; }
+  // a hand and no butterfly: a big happy wave for as long as the hand is there
+  const joy = !B.active && !PS.walk && !flyComp && mode === 'run' && handPresent(performance.now());
+  PS.joy += ((joy ? 1 : 0) - PS.joy) * Math.min(1, dt * 4);
   let near = false;
   if (B.active && B.mode === 'toFrame') { const [px, py] = perchPoint(); near = Math.hypot(B.x - px, B.y - py) < Math.max(W, H) * 0.45; }
-  const want = !PS.walk && (near || at || PS.wave > 0);
-  PS.reach += ((want ? 1 : 0) - PS.reach) * Math.min(1, dt * (want ? 1.6 : 0.9));
+  const want = !PS.walk && (near || at || joy || PS.wave > 0);
+  PS.reach += ((want ? 1 : 0) - PS.reach) * Math.min(1, dt * (joy ? 5 : want ? 1.6 : 0.9));
   if (PS.wave > 0) PS.wave -= dt;
   PS.headTilt += ((want ? 0.13 : 0) + Math.sin(PS.t * 0.8) * 0.02 - PS.headTilt) * Math.min(1, dt * 2);
   if (personShape && !imgPose) return;
@@ -1006,6 +1025,7 @@ function updatePerson(dt) {
   const k = PS.reach * PS.reach * (3 - 2 * PS.reach);
   let target = lerp2(rig.rest, rig.reach, k);
   if (PS.wave > 0) target = add(target, [Math.sin(PS.t * 9) * 34 * Math.min(1, PS.wave), 0]);
+  if (PS.joy > 0.01) target = add(target, [Math.sin(PS.t * 11) * 85 * PS.joy - 30 * PS.joy, -60 * PS.joy]);
   target = add(target, [Math.sin(PS.t * 1.3) * 3, Math.sin(PS.t * 1.1) * 2]);
   PS.arm = ik(rig, target);
 }
@@ -1013,7 +1033,7 @@ function drawFigure() {
   const g = fgx;
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, fig.height);
   const step = PS.walk ? Math.sin(PS.t * 7) : 0;   // walking: small bob and sway
-  g.translate(PS.ox + 300, FH + Math.abs(step) * 9); g.rotate(step * 0.012);
+  g.translate(PS.ox + 300, FH + Math.abs(step) * 9 - Math.abs(Math.sin(PS.t * 5.5)) * 16 * PS.joy + 16 * PS.joy); g.rotate(step * 0.012 + Math.sin(PS.t * 5.5) * 0.025 * PS.joy);
   g.scale(cfg.personScale * cfg.personWidth, cfg.personScale); g.translate(-300, -FH);
   if (personShape) { drawImagePerson(g); return; }
   g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
@@ -1143,6 +1163,7 @@ function openEditor() {
 function closeEditor() {
   if (!editor) return;
   editor = false; showMask = testHand = false; document.body.classList.remove('editing', 'peek', 'tool');
+  personToStart();
   setTool('run');
 }
 function goFullscreen() {   // Esc is locked so it opens the panels instead of leaving full screen (hold Esc to leave)
@@ -1270,6 +1291,7 @@ window.addEventListener('keydown', e => {
     else if (k === 'Escape' || k === 'n') toggleSampler();
     return;
   }
+  if (e.target.type === 'number') { if (k === 'Enter' || k === 'Escape') { e.preventDefault(); e.target.blur(); } return; }   // typing a value
   if (k === 'Enter') { e.preventDefault(); closeEditor(); goFullscreen(); }
   else if (k === 'Escape') {
     if (mode === 'keystone' || mode === 'calib') setTool('frame');
@@ -1294,6 +1316,13 @@ document.querySelectorAll('[data-key]').forEach(i => {
   i.addEventListener('input', () => { cfg[i.dataset.key] = parseFloat(i.value); changed(); });
   i.addEventListener('change', () => i.blur());
 });
+$('rules').innerHTML = RULES.map(([key, label, min, max]) => !label ? `<h4>${key}</h4>` : `<label><span>${label}</span>` +
+  (key === 'startSide' ? `<select id="startSide"><option value="left">Left</option><option value="right">Right</option></select>` : `<input type="number" data-rule="${key}" min="${min}" max="${max}" step="0.5">`) + '</label>').join('');
+document.querySelectorAll('[data-rule]').forEach(i => i.addEventListener('change', () => {
+  const v = parseFloat(i.value); if (v > 0) cfg[i.dataset.rule] = Math.min(+i.max, Math.max(+i.min, v)); changed();
+}));
+$('startSide').onchange = (e) => { cfg.startSide = e.target.value; e.target.blur(); changed(); personToStart(); };
+$('btnRulesReset').onclick = () => { RULES.forEach(([k, l]) => { if (l) cfg[k] = DEFAULTS[k]; }); changed(); personToStart(); };
 const recolour = () => { changed(); memoriseWall(800); };
 document.querySelectorAll('[data-color]').forEach(i => i.addEventListener('input', () => { cfg[i.dataset.color] = i.value; recolour(); }));
 document.querySelectorAll('[data-dark]').forEach(b => b.addEventListener('click', () => { cfg[b.dataset.dark] = '#000000'; recolour(); }));
@@ -1322,6 +1351,7 @@ function syncUI() {   // show the current state in the panels
   document.querySelectorAll('[data-key]').forEach(i => { i.value = cfg[i.dataset.key]; $('v_' + i.dataset.key).textContent = +(+cfg[i.dataset.key]).toFixed(2); });
   document.querySelectorAll('[data-color]').forEach(i => { i.value = cfg[i.dataset.color]; });
   document.querySelectorAll('[data-pose]').forEach(b => b.classList.toggle('on', b.dataset.pose === editPose));
+  document.querySelectorAll('[data-rule]').forEach(i => { i.value = cfg[i.dataset.rule]; }); $('startSide').value = cfg.startSide;
   $('hairSel').value = cfg.hair; $('shapeMode').value = cfg.shapeMode;
   for (const id of ['mirror', 'imgArm', 'showPerson']) $(id).checked = cfg[id];
   $('showMask').checked = showMask; $('testHand').checked = testHand;
@@ -1508,6 +1538,7 @@ function updateStatus() {
 // ---------------------------------------------------------------------------
 syncUI();
 resize();
+personToStart();
 document.getElementById('startBtn').onclick = async () => {
   const err = document.getElementById('startErr');
   try {

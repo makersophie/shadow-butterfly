@@ -48,6 +48,9 @@
       Butterfly shape: <code>S</code> preset shape / traced shadow, <code>L</code> load a butterfly image as the preset (or drop it on the page).
     </div>
     <div style="margin-top:8px">
+      Training samples: <code>N</code> choose a folder and save shadow images (<code>1</code> hand, <code>2</code> cup, <code>3</code> butterfly, <code>4</code> other, hold <code>Space</code> to save).
+    </div>
+    <div style="margin-top:8px">
       Testing: <code>Space</code> spawn a butterfly, <code>T</code> mouse test mode (hold the mouse button = your hand), <code>R</code> reset, <code>M</code> mirror (before calibration), <code>D</code> debug panel (shows on the projection).
     </div>
     <button id="startBtn">Start</button>
@@ -168,7 +171,7 @@ const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 let W = 0, H = 0, PW = 640, PH = 360;
 const GW = 400; let GH = 225, cellW = 1, cellH = 1;   // detection grid (finer = smoother shapes)
 const OPEN_R = 2;   // how thin a line must be to be ignored (cells)
-let sampleIdx, exclude, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
+let sampleIdx, exclude, darkWall, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
 let refReady = false, refCaptureAt = 0, refFrames = 0;
 const REF_FRAMES = 10;
 let stream = null;
@@ -182,7 +185,7 @@ function resize() {
 }
 function rebuildSampling() {
   const n = GW * GH;
-  sampleIdx = new Int32Array(n); exclude = new Uint8Array(n);
+  sampleIdx = new Int32Array(n); exclude = new Uint8Array(n); darkWall = new Uint8Array(n);
   ref = new Float32Array(n); refAcc = new Float32Array(n);
   raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
   eroded = new Uint8Array(n); tmp = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
@@ -204,6 +207,21 @@ function inPoly(poly, x, y) {
     if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
   }
   return inside;
+}
+// Things on the wall that are dark even when it is empty (black picture frames), plus a small margin: never a shadow
+const DARK_WALL = 0.5, DARK_MARGIN = 6;   // darker than this share of the typical wall; margin in grid cells
+function markDarkWall() {
+  darkWall.fill(0);
+  const lit = [];
+  for (let i = 0; i < ref.length; i++) if (sampleIdx[i] >= 0 && !exclude[i]) lit.push(ref[i]);
+  if (!lit.length) return;
+  const limit = lit.sort((a, b) => a - b)[lit.length >> 1] * DARK_WALL;
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
+    const i = y * GW + x;
+    if (sampleIdx[i] < 0 || exclude[i] || ref[i] >= limit) continue;
+    for (let yy = Math.max(0, y - DARK_MARGIN); yy <= Math.min(GH - 1, y + DARK_MARGIN); yy++)
+      darkWall.fill(1, yy * GW + Math.max(0, x - DARK_MARGIN), yy * GW + Math.min(GW - 1, x + DARK_MARGIN) + 1);
+  }
 }
 // Learn what the empty, lit wall looks like (after a short delay so the projection has settled)
 function memoriseWall(delayMs = 300) {
@@ -259,6 +277,7 @@ function readShadows(now) {
   }
   if (capturing && ++refFrames >= REF_FRAMES) {
     for (let i = 0; i < ref.length; i++) ref[i] = refAcc[i] / REF_FRAMES;
+    markDarkWall();
     refReady = true;
   }
   prevRaw.set(raw);
@@ -275,10 +294,11 @@ function readShadows(now) {
   };
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, true); [a, b] = [b, a]; }
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, false); [a, b] = [b, a]; }
-  for (let i = 0; i < mask.length; i++) mask[i] = !exclude[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) mask[i] = !exclude[i] && !darkWall[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
   return true;
 }
 // Connected shadows. "edge" = touches the edge of the projection (an arm reaching in).
+// "cut" = touches a black frame: probably a piece of an arm crossing it, so never the butterfly.
 function findShadows() {
   labels.fill(0);
   const comps = [], stack = [];
@@ -287,7 +307,7 @@ function findShadows() {
     if (!mask[s] || labels[s]) continue;
     label++; labels[s] = label; stack.push(s);
     const cells = [];
-    let ex = 0, ey = 0, en = 0;
+    let ex = 0, ey = 0, en = 0, cut = false;
     while (stack.length) {
       const i = stack.pop(); cells.push(i);
       const x = i % GW, y = (i / GW) | 0;
@@ -295,6 +315,7 @@ function findShadows() {
       for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1]) {
         if (j < 0) continue;
         if (sampleIdx[j] < 0) atEdge = true;
+        else if (darkWall[j]) cut = true;
         else if (mask[j] && !labels[j]) { labels[j] = label; stack.push(j); }
       }
       if (atEdge) { ex += x; ey += y; en++; }
@@ -307,12 +328,12 @@ function findShadows() {
     }
     const n = cells.length;
     comps.push({ label, cells, count: n, mx: sx / n, my: sy / n, minX, minY, maxX, maxY,
-                 edge: en > 0, rootX: en ? ex / en : 0, rootY: en ? ey / en : 0 });
+                 edge: en > 0, cut, rootX: en ? ex / en : 0, rootY: en ? ey / en : 0 });
   }
   let hand = null, fly = null;
   for (const c of comps) {
     if (c.edge) { if (c.count >= cfg.minHand && (!hand || c.count > hand.count)) hand = c; }
-    else if (c.count >= cfg.minBlob && (!fly || c.count > fly.count)) fly = c;
+    else if (!c.cut && c.count >= cfg.minBlob && (!fly || c.count > fly.count)) fly = c;
   }
   return { hand, fly };
 }
@@ -320,6 +341,63 @@ function findShadows() {
 // ---------------------------------------------------------------------------
 // Hand shadow: the fingertip is the point of the shadow farthest from where the arm enters
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Training samples (N): save the current shadow as a 224x224 black-on-white image, sorted by class, for Teachable Machine
+// ---------------------------------------------------------------------------
+const SAMPLE_CLASSES = ['hand', 'cup', 'butterfly', 'other'], SAMPLE_EVERY = 200, SAMPLE_SIZE = 224;
+const sampler = { on: false, cls: 0, dir: null, busy: false, rec: false, last: 0, counts: [0, 0, 0, 0] };
+function shadowImage(c) {   // the shadow alone, centred, longest side filling 90% of the square
+  const bw = c.maxX - c.minX + 1, bh = c.maxY - c.minY + 1;
+  const s = document.createElement('canvas'); s.width = bw; s.height = bh;
+  const g = s.getContext('2d'), im = g.createImageData(bw, bh);
+  for (const i of c.cells) im.data[(((i / GW | 0) - c.minY) * bw + i % GW - c.minX) * 4 + 3] = 255;
+  g.putImageData(im, 0, 0);
+  const w = bw * cellW, h = bh * cellH, k = SAMPLE_SIZE * 0.9 / Math.max(w, h);
+  const out = document.createElement('canvas'); out.width = out.height = SAMPLE_SIZE;
+  const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+  o.drawImage(s, (SAMPLE_SIZE - w * k) / 2, (SAMPLE_SIZE - h * k) / 2, w * k, h * k);
+  return out;
+}
+async function toggleSampler() {
+  if (sampler.on) { sampler.on = sampler.rec = false; hint.style.display = 'none'; return; }
+  if (mode !== 'run') return;
+  try {
+    if (!sampler.dir) {
+      const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      for (let i = 0; i < 4; i++) {
+        let n = 0; const d = await dir.getDirectoryHandle(SAMPLE_CLASSES[i], { create: true });
+        for await (const k of d.keys()) if (k.endsWith('.png')) n++;
+        sampler.counts[i] = n;
+      }
+      sampler.dir = dir;
+    }
+    B = { active: false }; holdStart = 0; sampler.on = true; showSampler();
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    hint.textContent = window.showDirectoryPicker ? 'Could not open the folder: ' + e.message : 'Saving samples needs Chrome on a computer.';
+    hint.style.display = 'block'; setTimeout(() => { if (!sampler.on) hint.style.display = 'none'; }, 4000);
+  }
+}
+function showSampler(msg = '') {
+  hint.style.display = 'block';
+  hint.textContent = SAMPLE_CLASSES.map((c, i) => `${i === sampler.cls ? '▶ ' : ''}${i + 1} ${c}: ${sampler.counts[i]}`).join('   ')
+    + '   |   ' + (msg || (sampler.rec ? 'saving...' : 'hold Space to save, N to finish'));
+}
+async function saveSample(comp, now) {
+  if (!sampler.on || !sampler.rec || sampler.busy || now - sampler.last < SAMPLE_EVERY) return;
+  if (!comp) { showSampler('no shadow found'); return; }
+  sampler.busy = true; sampler.last = now;
+  const i = sampler.cls, img = shadowImage(comp);
+  try {
+    const blob = await new Promise(r => img.toBlob(r, 'image/png'));
+    const d = await sampler.dir.getDirectoryHandle(SAMPLE_CLASSES[i], { create: true });
+    const f = await d.getFileHandle(`${SAMPLE_CLASSES[i]}_${Date.now()}.png`, { create: true });
+    const w = await f.createWritable(); await w.write(blob); await w.close();
+    sampler.counts[i]++; if (sampler.on) showSampler();
+  } catch (e) { sampler.rec = false; if (sampler.on) showSampler('could not save: ' + e.message); }
+  sampler.busy = false;
+}
+
 let tip = null, handSeenAt = -1e9, handComp = null, flyComp = null;
 function updateHand(h, now) {
   handComp = h;
@@ -1008,11 +1086,22 @@ async function nextCamera() {
   cfg.cameraId = next.deviceId; save('sb3_cfg', cfg);
   try { await startCamera(cfg.cameraId); } catch (err) { console.error(err); }
 }
-window.addEventListener('keyup', e => { if (e.key.toLowerCase() === 'v') showMask = false; });
+window.addEventListener('keyup', e => {
+  if (e.key.toLowerCase() === 'v') showMask = false;
+  if (e.key === ' ' && sampler.rec) { sampler.rec = false; if (sampler.on) showSampler(); }
+});
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   const typing = e.target.closest && e.target.closest('#panel') && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT');   // only the debug panel's own controls keep the keys
   if (typing) { if (k !== 'escape') return; }
+  if (k === 'n') { if (!e.repeat) toggleSampler(); return; }
+  if (sampler.on && k !== 'v' && k !== 'b') {   // while saving samples, the other shortcuts are off
+    e.preventDefault();
+    if (k >= '1' && k <= '4') { sampler.cls = +k - 1; showSampler(); }
+    else if (k === ' ') sampler.rec = true;
+    else if (k === 'escape') toggleSampler();
+    return;
+  }
   const a = ADJUST[k];
   if (a && mode === 'run') { e.preventDefault(); adjust(a[0], a[1]); return; }
   if (k === 'v') { showMask = true; return; }
@@ -1071,12 +1160,13 @@ function frame(now) {
     const { hand, fly } = findShadows();
     updateHand(hand, now);
     flyComp = fly;
+    saveSample(fly && (!hand || fly.count > hand.count || SAMPLE_CLASSES[sampler.cls] === 'butterfly') ? fly : hand, now);
   } else { handComp = null; flyComp = null; }
   applyTestHand(now);
   PERSON.update(dt);
 
   // Step 1: a floating shadow (the paper butterfly) must be seen for holdSeconds
-  if (!B.active && mode === 'run' && now > cooldownUntil) {
+  if (!B.active && !sampler.on && mode === 'run' && now > cooldownUntil) {
     if (flyComp) { lastFlyAt = now; lastFly = flyComp; if (!holdStart) holdStart = now; }
     if (now - lastFlyAt > 400) { holdStart = 0; lastFly = null; }
     holdProgress = holdStart ? (now - holdStart) / (cfg.holdSeconds * 1000) : 0;

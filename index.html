@@ -246,7 +246,7 @@ const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 let W = 0, H = 0, PW = 640, PH = 360;
 const GW = 400; let GH = 225, cellW = 1, cellH = 1;   // detection grid (finer = smoother shapes)
 const OPEN_R = 2;   // how thin a line must be to be ignored (cells)
-let sampleIdx, exclude, darkWall, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
+let sampleIdx, zone, border, darkWall, ref, refAcc, raw, prevRaw, drawn, eroded, tmp, mask, labels;
 let refReady = false, refCaptureAt = 0, refFrames = 0;
 const REF_FRAMES = 10;
 let stream = null;
@@ -260,19 +260,18 @@ function resize() {
 }
 function rebuildSampling() {
   const n = GW * GH;
-  sampleIdx = new Int32Array(n); exclude = new Uint8Array(n); darkWall = new Uint8Array(n);
+  sampleIdx = new Int32Array(n); zone = new Uint8Array(n); border = new Uint8Array(n); darkWall = new Uint8Array(n);
   ref = new Float32Array(n); refAcc = new Float32Array(n);
   raw = new Uint8Array(n); prevRaw = new Uint8Array(n); drawn = new Uint8Array(n);
   eroded = new Uint8Array(n); tmp = new Uint8Array(n); mask = new Uint8Array(n); labels = new Int32Array(n);
-  // each frame grown around its centre: nothing in or around it counts as a shadow (the projected person is dark too)
-  const grow = 1.08;
-  const zones = frames.map(f => { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]);
-    return f.map(q => [c[0] + (q[0] - c[0]) * grow, c[1] + (q[1] - c[1]) * grow]); });
+  // zone: 1 or 2 = in that picture frame (a little larger than its lit area); border: the strip along its edge
+  const sized = (f, k) => { const c = f.reduce((a, q) => [a[0] + q[0] / 4, a[1] + q[1] / 4], [0, 0]); return f.map(q => [c[0] + (q[0] - c[0]) * k, c[1] + (q[1] - c[1]) * k]); };
+  const outer = frames.map(f => sized(f, 1.08)), inner = frames.map(f => sized(f, 0.96));
   for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
     const i = gy * GW + gx, sx = (gx + 0.5) / GW, sy = (gy + 0.5) / GH;
     const [cx, cy] = applyH(s2c, sx, sy);
     sampleIdx[i] = (cx >= 0 && cx < 1 && cy >= 0 && cy < 1) ? (Math.floor(cy * PH) * PW + Math.floor(cx * PW)) * 4 : -1;
-    if (zones.some(z => inPoly(z, sx, sy))) exclude[i] = 1;
+    outer.forEach((z, n) => { if (inPoly(z, sx, sy)) { zone[i] = n + 1; border[i] = inPoly(inner[n], sx, sy) ? 0 : 1; } });
   }
   refReady = false;
 }
@@ -289,12 +288,12 @@ const DARK_WALL = 0.5, DARK_MARGIN = 6;   // darker than this share of the typic
 function markDarkWall() {
   darkWall.fill(0);
   const lit = [];
-  for (let i = 0; i < ref.length; i++) if (sampleIdx[i] >= 0 && !exclude[i]) lit.push(ref[i]);
+  for (let i = 0; i < ref.length; i++) if (sampleIdx[i] >= 0 && !zone[i]) lit.push(ref[i]);
   if (!lit.length) return;
   const limit = lit.sort((a, b) => a - b)[lit.length >> 1] * DARK_WALL;
   for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
     const i = y * GW + x;
-    if (sampleIdx[i] < 0 || exclude[i] || ref[i] >= limit) continue;
+    if (sampleIdx[i] < 0 || zone[i] || ref[i] >= limit) continue;
     for (let yy = Math.max(0, y - DARK_MARGIN); yy <= Math.min(GH - 1, y + DARK_MARGIN); yy++)
       darkWall.fill(1, yy * GW + Math.max(0, x - DARK_MARGIN), yy * GW + Math.min(GW - 1, x + DARK_MARGIN) + 1);
   }
@@ -347,7 +346,17 @@ function markDrawn() {
     if (dx * dx + dy * dy <= r * r) drawn[y * GW + x] = 1;
   }
 }
+// The frame with the person in it is not watched (the projected person is dark too). An empty frame is:
+// its brightness is learned again for a moment after the person has left.
+const frameReadyAt = [0, 0], frameBusy = [false, false];
+function watchFrames(now) {
+  for (const i of [0, 1]) {
+    if (i === cur || PS.walk?.to === i || (B.active && inPoly(frames[i], B.x / W, B.y / H))) frameReadyAt[i] = now + 900;
+    frameBusy[i] = now < frameReadyAt[i];
+  }
+}
 function readShadows(now) {
+  watchFrames(now);
   if (video.readyState < 2) return false;
   pctx.drawImage(video, 0, 0, PW, PH);
   const d = pctx.getImageData(0, 0, PW, PH).data;
@@ -361,7 +370,9 @@ function readShadows(now) {
     if (drawn[i]) { raw[i] = prevRaw[i]; continue; }
     if (!refReady) { raw[i] = 0; continue; }
     const r = ref[i];
-    raw[i] = r > 25 && lum < r * cfg.darkRatio ? 1 : 0;
+    if (zone[i] && frameBusy[zone[i] - 1]) { raw[i] = 0; ref[i] += (lum - r) * 0.3; continue; }
+    // a shadow, or the thing itself: where the projector gives no light the camera sees the paper or the hand, darker or lighter than the wall
+    raw[i] = (r > 14 && lum < r * cfg.darkRatio && r - lum > 8) || (!zone[i] && lum > r * (2 - cfg.darkRatio) + 12) ? 1 : 0;
     if (!raw[i]) ref[i] += (lum - r) * 0.02;      // follow slow changes in light / camera exposure
   }
   if (capturing && ++refFrames >= REF_FRAMES) {
@@ -383,7 +394,7 @@ function readShadows(now) {
   };
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, true); [a, b] = [b, a]; }
   for (let k = 0; k < OPEN_R; k++) { pass(a, b, false); [a, b] = [b, a]; }
-  for (let i = 0; i < mask.length; i++) mask[i] = !exclude[i] && !darkWall[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) mask[i] = !border[i] && !(zone[i] && frameBusy[zone[i] - 1]) && !darkWall[i] && sampleIdx[i] >= 0 && a[i] ? 1 : 0;
   return true;
 }
 // Connected shadows. "edge" = touches the edge of the projection (an arm reaching in).
@@ -404,7 +415,7 @@ function findShadows() {
       for (const j of [x > 0 ? i - 1 : -1, x < GW - 1 ? i + 1 : -1, y > 0 ? i - GW : -1, y < GH - 1 ? i + GW : -1]) {
         if (j < 0) continue;
         if (sampleIdx[j] < 0) atEdge = true;
-        else if (darkWall[j] || exclude[j]) cut = true;
+        else if (darkWall[j] || border[j] || (zone[j] && frameBusy[zone[j] - 1])) cut = true;
         else if (mask[j] && !labels[j]) { labels[j] = label; stack.push(j); }
       }
       if (atEdge) { ex += x; ey += y; en++; }
@@ -419,12 +430,68 @@ function findShadows() {
     comps.push({ label, cells, count: n, mx: sx / n, my: sy / n, minX, minY, maxX, maxY,
                  edge: en > 0, cut, rootX: en ? ex / en : 0, rootY: en ? ey / en : 0 });
   }
-  let hand = null, fly = null;
+  let hand = null, fly = null, held = [];
   for (const c of comps) {
     if (c.edge) { if (c.count >= cfg.minHand && (!hand || c.count > hand.count)) hand = c; }
+    else if (c.cut && c.count >= cfg.minBlob) held.push(c);   // an arm reaching across a frame
     else if (!c.cut && c.count >= cfg.minBlob && (!fly || c.count > fly.count)) fly = c;
   }
+  if (!fly) fly = findHeldButterfly(hand ? [hand, ...held] : held);
   return { hand, fly };
+}
+// ---------------------------------------------------------------------------
+// A butterfly held in the hand joins the arm in one shape. It is found by looking for the outline of the butterfly
+// itself: points inside it must be covered, points just around it (with the notches between the wings) mostly free.
+// ---------------------------------------------------------------------------
+let shapePts = null, heldFly = null, heldAt = -1e9, heldTurn = 0;
+function shapePoints() {   // in units of the square root of the shape's area, around its centre
+  if (shapePts?.src === presetShape) return shapePts;
+  const S = 120, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d', { willReadFrequently: true }), k = S * 0.72 / Math.max(presetShape.width, presetShape.height), w = presetShape.width * k, h = presetShape.height * k;
+  g.drawImage(presetShape, (S - w) / 2, (S - h) / 2, w, h);
+  const d = g.getImageData(0, 0, S, S).data, px = new Uint8Array(S * S); for (let i = 0; i < px.length; i++) px[i] = d[i * 4 + 3] > 128 ? 1 : 0;
+  const grow = (a, r, want) => a.map((_, i) => { const x = i % S, y = (i / S) | 0; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { if (dx * dx + dy * dy > r * r) continue; const X = x + dx, Y = y + dy, v = X >= 0 && Y >= 0 && X < S && Y < S ? a[Y * S + X] : 0; if (v === want) return want; } return 1 - want; });
+  const core = grow(px, 3, 0), body = grow(core, 3, 1), near = grow(body, 3, 1), far = grow(body, 8, 1);   // body: without the thin antennae, which the camera loses too
+  const P = []; let n = 0, mx = 0, my = 0;
+  for (let i = 0; i < px.length; i++) { if (px[i]) { n++; mx += i % S; my += (i / S) | 0; } if (body[i]) P.push([i % S, (i / S) | 0]); }
+  P.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (pts) => { const H = []; for (const p of pts) { while (H.length > 1 && (H[H.length - 1][0] - H[H.length - 2][0]) * (p[1] - H[H.length - 2][1]) - (H[H.length - 1][1] - H[H.length - 2][1]) * (p[0] - H[H.length - 2][0]) <= 0) H.pop(); H.push(p); } H.pop(); return H; };
+  const hull = [...half(P), ...half(P.slice().reverse())];
+  mx /= n; my /= n; const u = Math.sqrt(n);
+  const pick = (test, m) => { const a = []; for (let i = 0; i < px.length; i++) if (test(i)) a.push([(i % S - mx) / u, (((i / S) | 0) - my) / u]);
+    const o = []; for (let i = 0; i < Math.min(m, a.length); i++) o.push(a[Math.floor(((i * 0.6180339887) % 1) * a.length)]); return o; };   // spread evenly, in mixed order
+  return shapePts = { src: presetShape, solid: pick(i => core[i], 260), ring: pick(i => far[i] && !near[i], 260), gap: pick(i => !near[i] && inPoly(hull, i % S, (i / S) | 0), 200) };   // gap: the notches between the wings
+}
+function matchShape(sp, label, cx, cy, size, a) {   // 1 = exactly the butterfly; gives up early
+  const co = Math.cos(a) * size, si = Math.sin(a) * size;
+  const count = (pts, want, limit) => { let n = 0; const stop = pts.length * limit; for (const [x, y] of pts) { const gx = Math.round(cx + x * co - y * si), gy = Math.round(cy + x * si + y * co);
+    if ((gx >= 0 && gy >= 0 && gx < GW && gy < GH && labels[gy * GW + gx] === label) === want && ++n > stop) return -1; } return n / (pts.length || 1); };
+  const miss = count(sp.solid, false, 0.12); if (miss < 0) return 0;
+  const gap = count(sp.gap, true, 0.45); if (gap < 0) return 0;
+  const ring = count(sp.ring, true, 0.4); if (ring < 0) return 0;
+  return 1 - miss * 1.5 - gap * 0.6 - ring * 0.6;
+}
+const HELD_MATCH = 0.7;   // how closely the outline must fit
+function findHeldButterfly(blobs) {
+  const now = performance.now();
+  if (B.active || !blobs.length) return null;
+  if (++heldTurn % 5) return now - heldAt < 350 ? heldFly : null;   // a few times a second is enough
+  const sp = shapePoints(); let best = { s: HELD_MATCH };
+  for (const c of blobs) {
+    const most = Math.sqrt(c.count) * 1.05, step = Math.max(2, Math.round(most / 12));
+    const spots = c.cells.filter(i => i % GW % step === 0 && ((i / GW) | 0) % step === 0);
+    for (let size = Math.max(Math.sqrt(cfg.minBlob), most * 0.42); size <= most; size *= 1.1) for (let a = 0; a < 6.28; a += 0.2618) for (const i of spots) {
+      const s = matchShape(sp, c.label, i % GW, (i / GW) | 0, size, a); if (s > best.s) best = { s, c, x: i % GW, y: (i / GW) | 0, size, a };
+    }
+  }
+  if (!best.c) return now - heldAt < 350 ? heldFly : null;
+  for (let r = 2; r >= 0.5; r /= 2) for (const [dx, dy, dk, da] of [[r, 0, 1, 0], [-r, 0, 1, 0], [0, r, 1, 0], [0, -r, 1, 0], [0, 0, 1 + r * 0.025, 0], [0, 0, 1 - r * 0.025, 0], [0, 0, 1, r * 0.06], [0, 0, 1, -r * 0.06]]) {
+    const t = { ...best, x: best.x + dx, y: best.y + dy, size: best.size * dk, a: best.a + da }; t.s = matchShape(sp, t.c.label, t.x, t.y, t.size, t.a); if (t.s > best.s) best = t;
+  }
+  // the cells under the outline stand for its shadow
+  const R = best.size * 1.2, cells = best.c.cells.filter(i => Math.hypot(i % GW - best.x, ((i / GW) | 0) - best.y) < R);
+  heldAt = now;
+  return heldFly = { label: -2, cells, count: best.size ** 2, mx: best.x, my: best.y, theta: best.a, minX: best.x - R, maxX: best.x + R, minY: best.y - R, maxY: best.y + R, held: true, score: best.s };
 }
 
 // ---------------------------------------------------------------------------
@@ -496,10 +563,23 @@ function updateHand(h, now) {
     const x = i % GW, y = (i / GW) | 0, d = (x - h.rootX) ** 2 + (y - h.rootY) ** 2;
     if (d > best) { best = d; bx = x; by = y; }
   }
+  // the hand as a whole (the far end of the arm) for telling whether it waves; the fingertip alone jumps between fingers
+  let n = 0, sx = 0, sy = 0; const far = best * 0.5;
+  for (const i of h.cells) { const x = i % GW, y = (i / GW) | 0; if ((x - h.rootX) ** 2 + (y - h.rootY) ** 2 >= far) { n++; sx += x; sy += y; } }
+  tipTrail.push([now, sx / n * cellW, sy / n * cellH]);
   const t = { x: (bx + 0.5) * cellW, y: (by + 0.5) * cellH, rx: (h.rootX + 0.5) * cellW, ry: (h.rootY + 0.5) * cellH };
   if (!tip || now - handSeenAt > 300) tip = t;
   else for (const k of ['x', 'y', 'rx', 'ry']) tip[k] += (t[k] - tip[k]) * 0.5;
   handSeenAt = now;
+}
+// is the visitor waving: the hand has moved within the last half second
+let tipTrail = [];
+function handWaving(now) {
+  if (testHand && mouseHeld) tipTrail.push([now, mouse.x, mouse.y]);
+  tipTrail = tipTrail.filter(t => now - t[0] < 900);
+  if (!handPresent(now) && !(testHand && mouseHeld)) { tipTrail = []; return false; }
+  const recent = tipTrail.filter(t => now - t[0] < 450), xs = recent.map(t => t[1]), ys = recent.map(t => t[2]);
+  return recent.length > 3 && Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) > W * 0.025;
 }
 const handPresent = (now) => tip && (now - handSeenAt) < cfg.handLostSeconds * 1000;
 function handPerch() {
@@ -718,7 +798,7 @@ function presetSprite(blob, size = W * cfg.presetSize) {
   const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy) - cfg.flyAngle * Math.PI / 180, R = Math.ceil(Math.sqrt(far)) + 10;
   const sprite = document.createElement('canvas'); sprite.width = sprite.height = 2 * R;
   const g = sprite.getContext('2d'); g.translate(R, R); g.rotate(-theta); g.drawImage(c, -mx, -my);
-  return { canvas: sprite, R, theta: blob ? tilt(blob) : 0 };
+  return { canvas: sprite, R, theta: !blob ? 0 : blob.held ? blob.theta : tilt(blob) };
 }
 // how far the paper butterfly is tilted (its wingspan is the long axis)
 function tilt(blob) {
@@ -727,7 +807,7 @@ function tilt(blob) {
   return 0.5 * Math.atan2(2 * cxy, cxx - cyy);
 }
 function spawn(blob, now) {
-  const sprite = cfg.shapeMode === 'preset' ? presetSprite(blob) : blob ? makeSprite(blob) : defaultSprite();
+  const sprite = cfg.shapeMode === 'preset' || blob?.held ? presetSprite(blob) : blob ? makeSprite(blob) : defaultSprite();
   // it starts exactly on the real shadow, then peels away from it
   const x = blob ? (blob.mx + 0.5) * cellW : W / 2;
   const y = blob ? (blob.my + 0.5) * cellH : H * 0.65;
@@ -1026,15 +1106,14 @@ function updatePerson(dt) {
   PS.t += dt;
   updateWalk(dt);
   const at = B.active && B.mode === 'atFrame';
-  if (PS.wasAt && !at) PS.wave = 2.6;          // the butterfly just left: wave goodbye
   PS.wasAt = at;
-  // a hand and no butterfly: a big happy wave for as long as the hand is there
-  const joy = !B.active && !PS.walk && !flyComp && mode === 'run' && handPresent(performance.now());
-  PS.joy += ((joy ? 1 : 0) - PS.joy) * Math.min(1, dt * 4);
+  // a waving hand and no butterfly: a big happy wave back, for as long as the visitor waves
+  const joy = !B.active && !PS.walk && !flyComp && mode === 'run' && handWaving(performance.now());
+  PS.joy += ((joy ? 1 : 0) - PS.joy) * Math.min(1, dt * (joy ? 5 : 7));
   let near = false;
   if (B.active && B.mode === 'toFrame') { const [px, py] = perchPoint(); near = Math.hypot(B.x - px, B.y - py) < Math.max(W, H) * 0.45; }
   const want = !PS.walk && (near || at || joy || PS.wave > 0);
-  PS.reach += ((want ? 1 : 0) - PS.reach) * Math.min(1, dt * (joy ? 5 : want ? 1.6 : 0.9));
+  PS.reach += ((want ? 1 : 0) - PS.reach) * Math.min(1, dt * (joy ? 5 : want ? 1.6 : B.active ? 0.9 : 3));
   if (PS.wave > 0) PS.wave -= dt;
   PS.headTilt += ((want ? 0.13 : 0) + Math.sin(PS.t * 0.8) * 0.02 - PS.headTilt) * Math.min(1, dt * 2);
   if (personShape && !imgPose) return;
@@ -1527,6 +1606,10 @@ function drawOverlay() {
   ctx.strokeStyle = '#2ec8ff'; ctx.stroke(paths.hand);
   ctx.lineWidth = 1.5; ctx.strokeStyle = '#9aa7b8'; ctx.stroke(paths.other);
   ctx.restore();
+  if (flyComp?.held) {   // the butterfly found in the hand: its own outline
+    const r = Math.sqrt(flyComp.count), co = Math.cos(flyComp.theta) * r, si = Math.sin(flyComp.theta) * r; ctx.fillStyle = '#00e060';
+    for (const [x, y] of shapePoints().ring) ctx.fillRect((flyComp.mx + x * co - y * si) * cellW - 2, (flyComp.my + x * si + y * co) * cellH - 2, 4, 4);
+  }
   if (tip && handComp) {
     ctx.strokeStyle = '#0a0'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2); ctx.stroke();
@@ -1550,7 +1633,7 @@ function drawOverlay() {
 }
 function updateStatus() {
   const t = `Camera: ${video.videoWidth ? (calib ? 'calibrated' : 'not calibrated') : 'no picture'}\nWall: ${refReady ? 'memorized' : 'memorizing...'}\n` +
-    `Hand shadow: ${handComp ? handComp.count + ' cells' : 'none'}\nButterfly shadow: ${flyComp ? flyComp.count + ' cells' : 'none'}`;
+    `Hand shadow: ${handComp ? handComp.count + ' cells' : 'none'}\nButterfly shadow: ${flyComp ? Math.round(flyComp.count) + ' cells' + (flyComp.held ? ' (in hand)' : '') : 'none'}`;
   if (statusEl.textContent !== t) statusEl.textContent = t;
 }
 

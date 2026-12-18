@@ -115,10 +115,15 @@
 <div id="right" class="side">
   <div class="tabs"><button data-tab="person">Person</button><button data-tab="fly">Butterfly</button></div>
   <div class="page" data-page="person">
+    <label>Who is in the frame</label>
+    <select id="figure"><option value="film">The filmed person</option><option value="drawn">The drawn person</option><option value="picture">My own picture</option></select>
+    <div id="filmTools"><p>Try the movements:</p><button data-act="reach">Reach out</button><button data-act="wave">Wave</button><button data-act="walk">Walk (W)</button></div>
+    <div id="pictureTools">
     <h4>Picture</h4>
     <div class="drop" data-drop="person">Click to choose a person, or drop a picture</div>
     <p>Use a cut-out or a photo on a plain background. It becomes a silhouette.</p>
-    <button data-clear="person">Use built-in person</button>
+    </div>
+    <div id="boneBlock">
     <h4>Skeleton</h4>
     <button id="btnBones">Edit skeleton</button><button id="btnBonesReset">Reset skeleton</button>
     <div id="boneTools" style="display:none">
@@ -129,6 +134,7 @@
       <p>In the resting pose, place the shoulder, elbow and hand on the arm in your picture. Then switch to the reaching pose and drag the hand to where it should reach.</p></div>
     <div id="hairRow"><label>Hair</label>
       <select id="hairSel"><option value="short">Short</option><option value="bob">Bob</option><option value="long">Long</option><option value="bun">Bun</option></select></div>
+    </div>
     <h4>Look</h4>
     <div id="slPerson"></div>
     <label>Show the person<input type="checkbox" id="showPerson"></label>
@@ -176,6 +182,7 @@ const DEFAULTS = {
   colFrame1: '#ebebeb', colFrame2: '#ebebeb', colWall: '#000000', colPerson: '#1c1c1c', colFly: '#000000', colFlyOut: '#ffffff',   // black on the wall = no light
   imgArm: false, armWidth: 60,                                       // person from an image: bend its arm, and how wide the arm is
   flyBody: 0.14, flySplit: 0, flyAngle: 0,                           // butterfly skeleton: body width, fore/hind split, rotation of the image
+  figure: 'film',          // who is in the frame: 'film' (silhouettes from the video), 'drawn', or 'picture'
   personScale: 1, personWidth: 1, headScale: 1, personShift: 0, hair: 'bob',   // the framed person
   wingOpen: 75, flapSpeed: 1,   // butterfly wings: how far they lift (degrees), how fast they beat
   farSize: 0.12,           // butterfly wingspan at the frame, as a fraction of the frame's height (distance)
@@ -205,6 +212,7 @@ function load(key, fallback) { try { const v = localStorage.getItem(key); return
 function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
 let cfg = Object.assign({}, DEFAULTS, load('sb3_cfg', {}));
 if (!cfg.rulesV1) { cfg.fadeSeconds = DEFAULTS.fadeSeconds; cfg.handLostSeconds = DEFAULTS.handLostSeconds; cfg.rulesV1 = true; save('sb3_cfg', cfg); }   // one-time: take over the new timing rules
+if (!cfg.filmV1) { const own = [cfg.personScale, cfg.personWidth, cfg.personShift]; cfg.figureSizes = { drawn: own, picture: own }; cfg.figure = 'film'; cfg.personScale = cfg.personWidth = 1; cfg.personShift = 0; cfg.filmV1 = true; save('sb3_cfg', cfg); }   // one-time: the filmed person takes over
 if (!cfg.mirrorV1) { cfg.mirror = false; cfg.mirrorV1 = true; save('sb3_cfg', cfg); }   // one-time: a camera beside the projector sees the wall the right way round
 if (!cfg.instantV1) { cfg.holdSeconds = 0; cfg.cooldownSeconds = 0.3; cfg.cooldownV2 = cfg.instantV1 = true; save('sb3_cfg', cfg); }   // one-time: comes alive at once
 if (!cfg.cooldownV2) { cfg.cooldownSeconds = DEFAULTS.cooldownSeconds; cfg.cooldownV2 = true; save('sb3_cfg', cfg); }   // one-time: shorter wait before the next butterfly
@@ -1090,7 +1098,7 @@ function spawn(blob, now) {
 function perchPoint() {
   if (PS.walk) return applyH(homography(SCREEN_CORNERS, frames[PS.walk.to].map(q => [q[0] * W, q[1] * H])), 0.6, 0.45);   // wait for the person in the frame they are walking to
   const Hq = frameQuad ? quadH() : null;
-  if (Hq && cfg.showPerson && PS.arm) { const Hp = personH(); if (Hp) return figToScreen(Hp, PERSON.hand()); }
+  if (Hq && cfg.showPerson && PS.arm) { const Hp = personH(); if (Hp) { const p = figToScreen(Hp, PERSON.hand()); return filmed() ? [p[0], p[1] - cfg.farSize * W * 0.22] : p; } }   // it sits on the open palm
   if (Hq) return applyH(Hq, 0.75, 0.4);
   return [W * 0.2, H * 0.25];
 }
@@ -1176,7 +1184,7 @@ function updateButterfly(dt, now) {
       const [px, py] = perchPoint();
       B.x += (px + Math.sin(B.t * 0.8) * 5 - B.x) * Math.min(1, dt * 3);
       B.y += (py + Math.sin(B.t * 1.1) * 3 - B.y) * Math.min(1, dt * 3);
-      const fu = cfg.showPerson && PS.arm && (!personShape || cfg.imgArm) ? sub(PS.arm.hand, PS.arm.elbow) : [0, -1];
+      const fu = filmed() ? [0.25, -1] : cfg.showPerson && PS.arm && (!personShape || cfg.imgArm) ? sub(PS.arm.hand, PS.arm.elbow) : [0, -1];
       B.rot = angleLerp(B.rot, Math.atan2(fu[1], fu[0]) + Math.PI / 2 + Math.sin(B.t * 0.5) * 0.1, Math.min(1, dt * cfg.turnSpeed));
       if (hasHand && B.freshHand && since > 2) { setMode('toHand', now); startLeg(now, cfg.flyBackSeconds); }   // your hand calls it back
       else if (since > cfg.personHold) setMode('fading', now);                                                 // nobody called: it disappears
@@ -1282,11 +1290,20 @@ const figToBody = ([x, y]) => [300 + (x - PS.ox - 300) / (cfg.personScale * cfg.
 let personShape = null;
 const personRect = () => { const h = FH - 130, w = h * personShape.width / personShape.height; return [300 - w / 2, 130, w, h]; };
 const defaultImgPose = () => { const [x, y, w, h] = personRect(), at = (u, v) => [x + w * u, y + h * v]; return { sh: at(0.68, 0.3), el: at(0.8, 0.5), ha: at(0.85, 0.7), reach: at(1.05, 0.2), perch: at(0.75, 0.35) }; };
+let savedShape = null;   // the picture that was loaded, also while another figure is shown
 function setPersonShape(c) { personShape = c; if (c && !imgPose) imgPose = defaultImgPose(); skinKey = ''; }
 { const url = load('sb_personShape', null);
-  if (url) { const img = new Image(); img.onload = () => { setPersonShape(silhouetteFromImage(img)); syncUI(); }; img.src = url; } }
+  if (url) { const img = new Image(); img.onload = () => { savedShape = silhouetteFromImage(img); chooseFigure(); syncUI(); }; img.src = url; } }
+function chooseFigure() { setPersonShape(cfg.figure === 'picture' ? savedShape : null); }
+function switchFigure(to) {   // every figure keeps its own size and place
+  if (to === cfg.figure) return;
+  cfg.figureSizes = { ...cfg.figureSizes, [cfg.figure]: [cfg.personScale, cfg.personWidth, cfg.personShift] };
+  [cfg.personScale, cfg.personWidth, cfg.personShift] = cfg.figureSizes[to] || [1, 1, 0];
+  cfg.figure = to; PS.walk = null; PS.slide = 0;
+  if (film) { film.act = 'idle'; film.t = 0; film.flip = 1; film.blend = 1; film.test = null; }
+}
 function usePersonImage(file) {
-  readImage(file, img => { imgPose = null; setPersonShape(silhouetteFromImage(img)); save('sb_imgPose', imgPose); keepImage('sb_personShape', personShape.toDataURL('image/png')); cfg.imgArm = false; changed(); });
+  readImage(file, img => { imgPose = null; switchFigure('picture'); savedShape = silhouetteFromImage(img); chooseFigure(); save('sb_imgPose', imgPose); keepImage('sb_personShape', personShape.toDataURL('image/png')); cfg.imgArm = false; changed(); });
 }
 // Bending the arm of an image: a mesh over the picture; points near the arm follow the two arm bones, the rest stays still
 const SKIN_X = 24, SKIN_Y = 34;
@@ -1321,7 +1338,7 @@ function drawImagePerson(g) {
   g.drawImage(skinBase, ...personRect());
   for (const { v, s } of skinCells) { const d = v.map(k => at[k]); drawTri(g, personShape, s[0], s[1], s[2], d[0], d[1], d[2]); drawTri(g, personShape, s[0], s[2], s[3], d[0], d[2], d[3]); }
 }
-const personHand = () => !personShape ? fingerPerch(PS.arm) : bodyToFig(cfg.imgArm ? PS.arm.hand : imgPose.perch);
+const personHand = () => filmed() ? filmHand() : !personShape ? fingerPerch(PS.arm) : bodyToFig(cfg.imgArm ? PS.arm.hand : imgPose.perch);
 // the joints shown while editing the skeleton: position now, and what dragging does
 function joints() {
   const J = (name, at, set) => ({ name, at, set });
@@ -1353,16 +1370,84 @@ PS.slide = 0; PS.walk = null; PS.stay = 0; PS.joy = 0;
 function personToStart() { PS.walk = null; PS.slide = 0; PS.stay = 0; useFrame(startFrame()); }
 const WALK_SPEED = 230;   // figure units per second
 const frameCentre = (i) => frames[i].reduce((a, q) => [a[0] + q[0] * W / 4, a[1] + q[1] * H / 4], [0, 0]);
+// ---------------------------------------------------------------------------
+// The filmed person: silhouettes cut out of a video, kept as outlines (person.json). A clip is a list of frames;
+// changing from one clip to another takes a short blend.
+// ---------------------------------------------------------------------------
+let film = null;
+fetch('person.json').then(r => r.ok ? r.json() : Promise.reject()).then(f => {
+  const bytes = Uint8Array.from(atob(f.data), c => c.charCodeAt(0)), pts = new Int16Array(bytes.buffer); let at = 0;
+  f.paths = f.index.map(sizes => { const q = new Path2D(); for (const n of sizes) { for (let i = 0; i < n; i++, at += 2) i ? q.lineTo(pts[at] / 16, pts[at + 1] / 16) : q.moveTo(pts[at] / 16, pts[at + 1] / 16); q.closePath(); } return q; });
+  film = { ...f, data: null, act: 'idle', t: 0, way: 1, flip: 1, old: null, blend: 1, blendFor: 0.2, test: null };
+  syncUI();
+}).catch(() => toast('The filmed person could not be loaded, so the drawn one is shown.'));
+const filmed = () => film && cfg.figure === 'film';
+const FILM_X = 313, FILM_MID = 390, FILM_WIDE = 560;   // where the person stands in the picture, the middle and width of everything the arms reach
+const filmScale = () => FH / film.h * Math.min(1, fig.width * 0.97 / (FILM_WIDE * FH / film.h)) * cfg.personScale;
+const filmX = () => fig.width * (0.5 + cfg.personShift) + (FILM_X - FILM_MID) * filmScale() * cfg.personWidth;   // standing place in the figure
+const filmFrame = (c = film) => { const list = film.clips[c.act]; return list[Math.max(0, Math.min(list.length - 1, Math.floor(c.t)))]; };
+function play(act, { way = 1, from, flip = 1, blend = 0.2 } = {}) {
+  film.old = { act: film.act, t: film.t, flip: film.flip }; film.blend = 0; film.blendFor = blend;
+  film.act = act; film.way = way; film.flip = flip; film.t = from ?? (way > 0 ? 0 : film.clips[act].length - 1);
+}
+function updateFilm(dt, joy) {
+  const now = performance.now(), lately = tipTrail.filter(q => now - q[0] < 600), span = (k) => Math.max(...lately.map(q => q[k])) - Math.min(...lately.map(q => q[k]));
+  // once she waves, she goes on while the hand is moving, also when a turn of the hand was missed
+  if (joy || (['waveIn', 'wave'].includes(film.act) && now - (film.joyAt ?? -1e9) < 450 && lately.length > 1 && Math.max(span(1), span(2)) > W * 0.02)) film.joyAt = now;
+  joy = !B.active && !PS.walk && now - (film.joyAt ?? -1e9) < 450;
+  const f = film, w = PS.walk, n = () => f.clips[f.act].length;
+  if (w && handPresent(performance.now())) dt *= 1.6;
+  f.blend = Math.min(1, f.blend + dt / f.blendFor); f.t += dt * f.fps * f.way;
+  const done = f.way > 0 ? f.t >= n() : f.t < 0;
+  if (w) {   // turn to the side, walk out, (unseen), walk in
+    if (w.phase === 'turn') { if (f.act !== 'turn') play('turn', { way: -1, flip: -w.dir, blend: 0.25 }); else if (done) { play('walk', { flip: -w.dir }); w.phase = 'out'; } }
+    else if (f.act !== 'walk') play('walk', { flip: -w.dir }); else if (done) play('walk', { flip: f.flip, blend: 0.12 });
+    return;
+  }
+  if (f.act === 'walk') { play('turn', { flip: f.flip, blend: 0.12 }); return; }   // arrived: turn to the front
+  if (f.act === 'turn') { if (done || f.way < 0) play('idle', { blend: 0.35 }); return; }
+  const left = B.leg ? B.leg.at + B.leg.ms - performance.now() : 0;
+  const reach = B.active && (B.mode === 'atFrame' || (B.mode === 'toFrame' && left < 2200) || (B.mode === 'fading' && ['reach', 'hold'].includes(f.act))) || f.test === 'reach';
+  if (f.act === 'reach') {
+    if (f.way > 0 && done) play('hold', { blend: 0.15 }); else if (f.way < 0 && done) play('idle', { blend: 0.3 });
+    else f.way = reach ? 1 : -1;
+  } else if (f.act === 'hold') { if (!reach) play('reach', { way: -1, blend: 0.3 }); else if (done) f.t = 0; }
+  else if (reach) play('reach', { blend: 0.25 });
+  else if (joy || f.test === 'wave') {
+    if (f.act === 'idle' || f.act === 'waveOut') play('waveIn', { blend: 0.2 }); else if (f.act === 'waveIn' && f.way < 0) f.way = 1; else if (done) play('wave', { blend: f.act === 'wave' ? 0.12 : 0.1 });
+  } else if (f.act === 'waveIn') { f.way = -1; if (done && f.t < 0) play('idle', { blend: 0.3 }); }   // stopped early: the hand goes back down the same way
+  else if (f.act === 'wave') play('waveOut', { blend: 0.18 });
+  else if (done) { if (f.act === 'idle') f.t = 0; else play('idle', { blend: 0.3 }); }
+}
+function drawFilm() {
+  const g = fgx, k = filmScale(), x0 = filmX() + PS.slide; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fig.width, fig.height); g.fillStyle = '#000';
+  const one = (c, alpha) => {
+    if (alpha <= 0) return; const i = filmFrame(c), mid = c.act === 'walk' || c.act === 'turn' ? film.mid[i] : FILM_X;   // walking and turning happen on the spot; the sliding moves them
+    g.save(); g.globalAlpha = alpha; g.translate(x0, FH); g.scale(k * cfg.personWidth * c.flip, k); g.translate(-mid, -film.h); g.fill(film.paths[i], 'evenodd'); g.restore();
+  };
+  const b = ease3(film.blend); g.save(); if (b < 1 && film.old) one(film.old, 1 - b); g.globalCompositeOperation = 'lighter'; one(film, b < 1 && film.old ? b : 1); g.restore();
+}
+function filmHand() {   // the open palm
+  const i = film.act === 'hold' ? filmFrame() : film.clips.hold[0], [x, y] = film.hand[i], k = filmScale();
+  return [filmX() + PS.slide + (x - FILM_X) * k * cfg.personWidth, FH + (y - film.h) * k];
+}
 function startWalk() {
   if (PS.walk) return;
   const to = 1 - cur, a = frameCentre(cur), b = frameCentre(to);
-  PS.walk = { to, dir: b[0] >= a[0] ? 1 : -1, phase: 'out', gap: Math.min(3, 0.6 + 2.5 * Math.hypot(b[0] - a[0], b[1] - a[1]) / W) };
+  PS.walk = { to, dir: b[0] >= a[0] ? 1 : -1, phase: filmed() ? 'turn' : 'out', gap: Math.min(3, 0.6 + 2.5 * Math.hypot(b[0] - a[0], b[1] - a[1]) / W) };
   PS.wave = 0;
 }
 function updateWalk(dt) {
   const w = PS.walk;
   if (w) {
     if (handPresent(performance.now())) dt *= 1.8;   // someone is here: hurry
+    if (filmed()) {
+      const half = 200 * filmScale() * cfg.personWidth, step = w.dir * film.speed * filmScale() * cfg.personWidth * dt, x = filmX() + PS.slide;
+      if (w.phase === 'out') { PS.slide += step; if (x < -half || x > fig.width + half) w.phase = 'gap'; }
+      else if (w.phase === 'gap') { if ((w.gap -= dt) <= 0) { useFrame(w.to); PS.slide = 0; fitFigureToFrame(); w.phase = 'in'; const h = 200 * filmScale() * cfg.personWidth; PS.slide = w.dir > 0 ? -h - filmX() : fig.width + h - filmX(); } }
+      else if (w.phase === 'in') { PS.slide += step; if (PS.slide * w.dir >= 0) { PS.slide = 0; PS.walk = null; PS.stay = 0; } }
+      return;
+    }
     const ext = 300 * cfg.personScale * cfg.personWidth, off = fig.width + ext;   // far enough to be completely out of view
     if (w.phase === 'out') { PS.slide += w.dir * WALK_SPEED * dt; if (Math.abs(PS.slide) > off) w.phase = 'gap'; }
     else if (w.phase === 'gap') { if ((w.gap -= dt) <= 0) { useFrame(w.to); fitFigureToFrame(); w.phase = 'in'; const c = PS.ox - PS.slide + 300; PS.slide = w.dir > 0 ? -(c + ext) : fig.width - c + ext; } }
@@ -1379,6 +1464,7 @@ function updatePerson(dt) {
   PS.wasAt = at;
   // a waving hand and no butterfly: a big happy wave back, for as long as the visitor waves
   const joy = !B.active && !PS.walk && !flyComp && mode === 'run' && handWaving(performance.now());
+  if (filmed()) updateFilm(dt, joy);
   PS.joy += ((joy ? 1 : 0) - PS.joy) * Math.min(1, dt * (joy ? 5 : 7));
   let near = false;
   if (B.active && B.mode === 'toFrame') { const [px, py] = perchPoint(); near = Math.hypot(B.x - px, B.y - py) < Math.max(W, H) * 0.45; }
@@ -1461,7 +1547,7 @@ function drawWarped(g, img, Hq, n = 12) {
 }
 const PERSON = {
   update: updatePerson,
-  draw: () => { fitFigureToFrame(); drawFigure(); return fig; },
+  draw: () => { fitFigureToFrame(); if (filmed()) drawFilm(); else drawFigure(); return fig; },
   hand: personHand
 };
 function drawPerson() {
@@ -1623,7 +1709,6 @@ function drawFramePic(i) {   // fills the frame, cropped to its shape; warped on
 }
 const TAKE = { person: usePersonImage, fly: usePresetImage, pic0: f => useFramePic(0, f), pic1: f => useFramePic(1, f) };
 const CLEAR = {
-  person: () => { setPersonShape(null); imgPose = null; save('sb_personShape', null); save('sb_imgPose', null); },
   fly: () => { presetShape = builtInShape(); save('sb_shape', null); cfg.flySplit = 0; cfg.flyAngle = 0; },
   pic0: () => { framePics[0] = null; save('sb_pic0', null); }, pic1: () => { framePics[1] = null; save('sb_pic1', null); }
 };
@@ -1708,6 +1793,8 @@ camSel.onchange = async () => {
   const id = camSel.value; camSel.blur();
   try { await startCamera(id); cfg.cameraId = id; changed(); } catch { toast('That camera could not be opened. Another app may be using it.'); listCameras(); }
 };
+$('figure').onchange = (e) => { switchFigure(e.target.value); e.target.blur(); if (mode === 'bones') setTool('frame'); chooseFigure(); changed(); if (cfg.figure === 'picture' && !savedShape) toast('Choose a picture below. Until then the drawn person is shown.'); };
+document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { if (!film) return; const a = b.dataset.act; if (a === 'walk') startWalk(); else { film.test = a; setTimeout(() => { if (film.test === a) film.test = null; }, 4500); } }));
 $('btnBones').onclick = () => setTool(mode === 'bones' ? 'frame' : 'bones');
 $('btnBonesReset').onclick = () => { if (personShape) imgPose = defaultImgPose(); else pose = structuredClone(DEFAULT_POSE); saveLayout(); };
 $('btnFramesReset').onclick = () => { DEFAULT_FRAMES.forEach((f, i) => { frames[i] = structuredClone(f); }); useFrame(cur); saveLayout(); };
@@ -1731,6 +1818,8 @@ function syncUI() {   // show the current state in the panels
   for (const id of ['mirror', 'imgArm', 'showPerson']) $(id).checked = cfg[id];
   $('showMask').checked = showMask; $('testHand').checked = testHand;
   $('btnBones').classList.toggle('on', mode === 'bones'); $('boneTools').style.display = mode === 'bones' ? '' : 'none';
+  $('figure').value = cfg.figure; $('filmTools').style.display = cfg.figure === 'film' ? '' : 'none'; $('pictureTools').style.display = cfg.figure === 'picture' ? '' : 'none'; $('boneBlock').style.display = cfg.figure === 'film' ? 'none' : '';
+  for (const k of ['headScale', 'armWidth']) { const i = document.querySelector(`[data-key=${k}]`), show = k === 'headScale' ? cfg.figure === 'drawn' : cfg.figure === 'picture'; i.style.display = i.previousElementSibling.style.display = show ? '' : 'none'; }
   $('hairRow').style.display = personShape ? 'none' : ''; $('imgArmRow').style.display = personShape ? '' : 'none';
 }
 // butterfly preview: flapping on its skeleton, with the cuts drawn on top
